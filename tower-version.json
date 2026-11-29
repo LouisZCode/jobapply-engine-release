@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "notes": "Home shows the saved key as connected; the Applications card comes preselected; engine runs receive the stored keys.",
-  "engine": "c5f03a5ff22af7e9d0e133eddf2f762d2876ee31",
-  "date": "2026-11-26T07:42:03Z"
+  "notes": "BRAIN-003: the AI is tested with a real call before every round; Connections saves only an answering AI",
+  "engine": "34e9c95b5b35bd1a8ed5e39a81a8581346e62700",
+  "date": "2026-11-29T18:42:36Z"
 }

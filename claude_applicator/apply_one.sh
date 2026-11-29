@@ -75,6 +75,19 @@ if ! acquire_lock; then
 fi
 trap 'rm -rf "$LOCKDIR"' EXIT
 
+# STEP 0a — intelligence check (BRAIN-003): the same probe run_scheduled.sh runs before a
+# round. A single-URL apply whose brain cannot answer stops here, before the worker (and
+# the browser) starts. `bash …` because worker_lib.sh is tracked as mode 100644.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"   # the same PATH the worker gets below
+PROBE_OUT="$(bash "$DIR/worker_lib.sh" probe 2>&1)"
+PROBE_RC=$?
+[[ -n "$PROBE_OUT" ]] && printf '%s\n' "$PROBE_OUT"
+if [[ "$PROBE_RC" -ne 0 ]]; then
+  echo "[0a] FAILED — the AI cannot be reached; not starting the apply"
+  notify "single-URL apply stopped: the AI cannot be reached"
+  exit 65
+fi
+
 # Worker env — identical to run_scheduled.sh STEP 3.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 export BASH_DEFAULT_TIMEOUT_MS=300000

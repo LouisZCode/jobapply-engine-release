@@ -68,11 +68,22 @@ cmd_check() {
     hard_fail=1
   fi
 
-  # PyYAML
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import yaml" >/dev/null 2>&1; then
-    line PASS "PyYAML importable"
+  # PyYAML — test with the interpreter that would actually run the renderer:
+  # the app's own venv if present (that's what the app uses for its subprocesses,
+  # see app/server.py), else bare python3 on PATH (the by-hand path).
+  local py=""
+  if [[ -x "$REPO_ROOT/app/.venv/bin/python3" ]]; then
+    py="$REPO_ROOT/app/.venv/bin/python3"
+  elif command -v python3 >/dev/null 2>&1; then
+    py="python3"
+  fi
+  if [[ -z "$py" ]]; then
+    line FAIL "no interpreter to test PyYAML with (no app/.venv/bin/python3, no python3 on PATH) — PyYAML is only needed for the by-hand path 'python3 setup/render_templates.py'; the app itself uses its own venv, where PyYAML is pinned"
+    hard_fail=1
+  elif "$py" -c "import yaml" >/dev/null 2>&1; then
+    line PASS "PyYAML importable ($py)"
   else
-    line FAIL "PyYAML not importable — install with: pip3 install pyyaml"
+    line FAIL "PyYAML not importable with $py — only the by-hand path 'python3 setup/render_templates.py' needs it (the app itself uses its own venv, where PyYAML is pinned); fix with: $py -m pip install pyyaml"
     hard_fail=1
   fi
 

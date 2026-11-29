@@ -83,8 +83,12 @@ def restore_entry(provider, entry):
 
 # --- "quickly test it": one cheap authenticated GET per provider -----------------
 # GET {base}/models (OpenAI-compatible) or the provider's key-introspection endpoint.
-# A 200 means the key authenticates — enough to know the path works. The key only
-# ever goes to the provider's own API; never logged, never in a hint.
+# BRAIN-003: since then a 200 only says "the key authenticates" (the clear "rejected
+# the key (unauthorized)" message) — it no longer decides alone. The REAL call
+# (actions.probe_intelligence, run by the /connections/keys/save route) decides
+# whether the provider answers on the path a run actually takes — a key that passes
+# this GET but fails the probe is never stored. The key only ever goes to the
+# provider's own API; never logged, never in a hint.
 
 _CHECK_URLS = {
     "zai": "https://api.z.ai/api/paas/v4/models",
@@ -96,7 +100,10 @@ _CHECK_URLS = {
 
 def test_key(provider, timeout=15):
     """{ok, message} — validates the STORED key (test what's saved). Blocking
-    urllib; the route runs it in a threadpool."""
+    urllib; the route runs it in a threadpool. BRAIN-003: this cheap GET only says
+    whether the key AUTHENTICATES (the clear "rejected the key (unauthorized)"
+    message) — it no longer decides alone: the real call (actions.probe_intelligence,
+    run by the /connections/keys/save route) decides."""
     import urllib.error
     import urllib.request
 

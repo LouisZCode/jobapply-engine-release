@@ -30,10 +30,9 @@ client_secret_*.json
 credentials.json
 token*.json
 
-# Private planning / design docs (kept local, out of git)
-ARCHITECTURE.md
-todo_list.md
-LEARNINGS.md
+# Developer organization files are tracked since ORG-001 (2026-11-27): AGENTS.md,
+# ARCHITECTURE.md, todo_list.md, cm-candidates.md, docs/cm/, .pi/agents/.
+# They never ship in a release snapshot (todo_list.md ORG-003).
 
 # Human-readable DB mirror written at repo root by claude_applicator/db_report.sh
 # (lists the companies/roles applied to — personal data, keep out of git)

@@ -13,9 +13,12 @@ import base64
 import json
 import os
 import re
+import shutil
+import signal
 import socket
 import struct
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -311,6 +314,121 @@ def probe_claude():
     if test_mode():
         return _stub("claude CLI probe", 'claude -p "reply with exactly: ok"')
     return _run(["claude", "-p", "reply with exactly: ok"], timeout=60)
+
+
+# BRAIN-003: this Mac ships neither `timeout` nor `gtimeout`, so worker_lib.sh cannot
+# cap its own probe — the app-side cap below is the ONLY one, and on expiry it must
+# take the WHOLE process group (the child leads its own session, so pi's MCP children
+# die with it — a bare kill would leave them running).
+PROBE_TIMEOUT_S = 120
+
+
+def _kill_proc_group(proc, grace_s=5.0):
+    """Ends a timed-out probe and its whole process group: SIGTERM first, a
+    grace-period wait, then SIGKILL. The child was spawned with start_new_session=True,
+    so the group id IS its pid. Best effort — a group that is already gone is fine."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            proc.wait()
+        except (ProcessLookupError, OSError):
+            pass
+    # Best-effort drain + close so a timed-out probe leaves no pipe open.
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    if proc.stdout is not None:
+        proc.stdout.close()
+    if proc.stderr is not None:
+        proc.stderr.close()
+
+
+def probe_intelligence(worker, model, timeout=PROBE_TIMEOUT_S):
+    """BRAIN-003: ONE real call through the run's own path —
+    `bash worker_lib.sh probe <worker> <model>` — the same probe the routine runs
+    before every round. Returns {ok, rc, line}: ok iff the probe exited 0; line is the
+    probe's one `[probe] …` report (or a FAILED line assembled here on a timeout, a
+    crash or a missing script). Never returns stdout, stderr or the environment — only
+    that one line, with every stored key value scrubbed to <key> and cut to 300 chars
+    (defense in depth: worker_lib.sh scrubs its own line too)."""
+    if test_mode():
+        return dict(
+            _stub("intelligence probe", "bash worker_lib.sh probe <worker> <model>"),
+            rc=0,
+            line="[probe] {}/{} answered: ok — APP_TEST stub (nothing was called)".format(worker, model),
+        )
+
+    # The same PATH app/run_app.sh gives the server (pi and claude install into
+    # ~/.local/bin, neither of which a bare env inherits reliably), plus the knobs file
+    # this app writes — the probe reads the saved WORKER/WORKER_MODEL from it.
+    env = dict(os.environ)
+    # Join only non-empty parts: an unset PATH must not yield a trailing ":"
+    # (an empty PATH element means the current directory).
+    env["PATH"] = ":".join(part for part in (
+        os.path.join(os.path.expanduser("~"), ".local", "bin"),
+        "/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", ""),
+    ) if part)
+    env["WORKER_LIB_CONFIG"] = paths.RUN_CONFIG
+    # BRAIN-003: a killed bash cannot clean its own mktemp files — give them a workdir this function deletes.
+    workdir = tempfile.mkdtemp(prefix="jobapply-probe-run.")
+    env["TMPDIR"] = workdir
+    try:
+        try:
+            proc = subprocess.Popen(
+                ["bash", paths.WORKER_LIB_SH, "probe", worker, model],
+                cwd=paths.REPO_ROOT,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace", env=env, start_new_session=True,
+            )
+        except OSError as exc:
+            return {"ok": False, "rc": None,
+                    "line": "[probe] FAILED ({}/{}): could not start the probe — {}".format(
+                        worker, model, exc)}
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_proc_group(proc)
+            return {"ok": False, "rc": None,
+                    "line": "[probe] FAILED ({}/{}): timed out after {}s".format(
+                        worker, model, timeout)}
+        rc = proc.returncode
+
+        line = None
+        for raw in (out or "").splitlines():
+            stripped = raw.strip()
+            if stripped.startswith("[probe] "):
+                line = stripped
+        if line is None:
+            # No [probe] line (rc 64, a crash, a missing script): the failure reason is the
+            # last stderr line that is neither empty nor the keys-loaded notice.
+            reason = ""
+            for raw in (err or "").splitlines():
+                stripped = raw.strip()
+                if stripped and not stripped.startswith("[worker_lib] keys loaded"):
+                    reason = stripped
+            line = "[probe] FAILED ({}/{}): {}".format(
+                worker, model, reason[:200] if reason else "exit code {}".format(rc))
+
+        # Defense in depth: the stored key VALUES never come back, even if the library's
+        # own scrub ever regresses (keys imported here to keep the module import-cycle-free).
+        from . import keys
+        for pid in keys.PROVIDERS:
+            value = keys.get_key(pid)
+            if value:
+                line = line.replace(value, "<key>")
+        return {"ok": rc == 0, "rc": rc, "line": line[:300]}
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 def open_terminal_for_claude_login():

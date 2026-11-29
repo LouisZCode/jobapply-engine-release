@@ -18,7 +18,8 @@ picking those brains.
 BRAIN-001b adds the APPLICATION brain (which AI fills in the forms on engine runs):
 application_options()/application_brain()/set_application_brain() below — a
 separate choice from this module's helper brains, saved to app_state and pushed to
-the engine as run_config WORKER/WORKER_MODEL switches.
+the engine as run_config WORKER/WORKER_MODEL switches. BRAIN-003: each application
+option also reports `verified` — whether that intelligence answered a real call.
 """
 
 import json
@@ -91,10 +92,19 @@ def application_options():
     application could currently be filled in, for the Connections page's picker:
     Claude first (needs a connected login AND the CLI), then each stored key provider
     (needs pi). Only key providers with a key hint in the store are listed. `model` is
-    the saved model for that id or the default (APPLICATION_MODELS)."""
+    the saved model for that id or the default (APPLICATION_MODELS).
+
+    BRAIN-003: each option also carries the save-time probe's verdict — `verified`
+    says whether that intelligence ANSWERED a real call (claude's probe is itself a
+    real call, so verified == available there; a key provider needs
+    key_test_results[pid] with real_call True AND ok True — a failed real call does
+    not count), plus `verified_at` (when it answered) and `verified_model` (which
+    model answered); both are "" when not verified.
+    """
     st = state.load_state()
     hints = keys.hints()
     saved = st.get("application_models") or {}
+    tests = st.get("key_test_results") or {}  # BRAIN-003: per-provider probe records
     out = []
     for pid in APPLICATION_MODELS:
         model = saved.get(pid) or APPLICATION_MODELS[pid]
@@ -107,6 +117,12 @@ def application_options():
                 why_not = "Connect Claude above first."
             else:
                 why_not = "Claude is not installed."
+            # BRAIN-003: claude's probe (`claude -p`) IS a real call, so verified is
+            # available; the answer time is the probe's timestamp and the model that
+            # answered is the option's own model.
+            verified = available
+            verified_at = (st.get("claude_probe_checked_at") or "") if verified else ""
+            verified_model = model if verified else ""
             out.append({
                 "id": "claude",
                 "label": "Claude",
@@ -114,12 +130,21 @@ def application_options():
                 "model": model,
                 "available": available,
                 "why_not": why_not,
+                "verified": verified,
+                "verified_at": verified_at,
+                "verified_model": verified_model,
             })
             continue
         meta = keys.PROVIDERS.get(pid) or {}
         if pid not in hints:
             continue  # only providers whose key is actually stored
         available = state.pi_cli_path() is not None
+        # BRAIN-003: verified = the save-time probe both ran (real_call) and
+        # succeeded (ok) — a failed real call does not make "answered" true.
+        record = tests.get(pid) or {}
+        verified = bool(record.get("real_call")) and bool(record.get("ok"))
+        verified_at = str(record.get("at") or "") if verified else ""
+        verified_model = str(record.get("model") or "") if verified else ""
         out.append({
             "id": pid,
             "label": meta.get("label") or pid,
@@ -128,6 +153,9 @@ def application_options():
             "available": available,
             "why_not": "" if available else
                        "pi is not installed — run `curl -fsSL https://pi.dev/install.sh | sh` once.",
+            "verified": verified,
+            "verified_at": verified_at,
+            "verified_model": verified_model,
         })
     return out
 
@@ -159,8 +187,8 @@ def set_application_brain(brain_id, model):
     option = next((o for o in application_options() if o["id"] == brain_id), None)
     if option is None:
         # BRAIN-001c: names the options so the message tells the user what to do.
-        raise ValueError("Pick an AI above first (Z.ai, OpenRouter, OpenAI or Claude), "
-                         "then press Save.")
+        # BRAIN-003: no "press Save" — the Applications card saves on change (A6).
+        raise ValueError("Pick an AI above first (Z.ai, OpenRouter, OpenAI or Claude).")
     if not option["available"]:
         raise ValueError("{} isn't available right now — {}".format(option["label"], option["why_not"]))
     if not model:

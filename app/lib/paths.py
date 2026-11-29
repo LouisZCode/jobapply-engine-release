@@ -44,6 +44,9 @@ APPLICATIONS_DB = os.path.join(ENGINE_DIR, "applications.db")
 RUN_CONFIG = os.path.join(ENGINE_DIR, "run_config.txt")
 LAUNCH_CHROME_SH = os.path.join(ENGINE_DIR, "launch_chrome.sh")
 RUN_SCHEDULED_SH = os.path.join(ENGINE_DIR, "run_scheduled.sh")
+# BRAIN-003: the engine's worker library — probe_intelligence() runs its `probe`
+# sub-command (ONE real call through the run's own path) before a key is stored.
+WORKER_LIB_SH = os.path.join(ENGINE_DIR, "worker_lib.sh")
 COSTS_CSV = os.path.join(ENGINE_DIR, "output", "costs.csv")
 
 # Documents page — answer bank (qa_bank.md) + CV pool, both git-ignored (personal data).

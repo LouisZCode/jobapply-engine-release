@@ -66,7 +66,9 @@
   {% endif %}
 </div>
 
-{# Applications — which AI fills in the forms (BRAIN-001b) --------------------- #}
+{# Applications — which AI fills in the forms (BRAIN-001b; BRAIN-003 A6: selected =
+   saved — a radio is checked only when that option IS the saved choice, and any
+   change saves at once; no Save button) ----------------------------------------- #}
 <div class="card" id="applications">
   <div class="card-head">
     <h2>Applications</h2>
@@ -79,40 +81,53 @@
 
   {# app_brain is (id, model, option) — an all-None tuple when nothing usable is saved #}
   {% set brain_id = app_brain[0] if app_brain else none %}
-  {# BRAIN-001c: a radio is ALWAYS preselected — the saved choice, else the first
-     AVAILABLE option — so a Save without a click still posts a `brain`; the checked
-     row's model field is enabled, the others disabled (disabled inputs don't post).
-     The inline script below keeps enforcing the same rule on change. #}
-  {% set first_available = app_options | selectattr('available') | list | first %}
-  {% set checked_id = brain_id or (first_available.id if first_available else none) %}
-  {% if not brain_id %}
-    <p class="note">No AI is set to fill in applications yet — pick one below and press Save.</p>
+  {# BRAIN-003 (A6): only AVAILABLE options are offered, and a radio is checked ONLY
+     when that option is the saved choice — BRAIN-001c's "first available preselected"
+     rule is retired (with save-on-change nothing needs it). Exactly one status note
+     says which of the three states the card is in. #}
+  {% set offered = app_options | selectattr('available') | list %}
+  {% if not offered %}
+    <p class="note">No AI can be reached yet — add a key below or connect Claude; whatever answers a real call appears here.</p>
+  {% elif not brain_id %}
+    <p class="note">No AI is set to fill in applications yet — pick one.</p>
+  {# BRAIN-003: "tested" only when the saved model IS the model that answered — a model changed after the test has not answered a real call; the next round's step 0a probes it. #}
+  {% elif app_brain[2].verified_at and app_brain[2].verified_model == app_brain[1] %}
+    <p class="note">Set: {{ app_brain[2].label }} — {{ app_brain[1] }} · tested {{ app_brain[2].verified_at }}</p>
+  {% else %}
+    <p class="note">Set: {{ app_brain[2].label }} — {{ app_brain[1] }} · not tested with a real call yet</p>
   {% endif %}
 
+  {% if offered %}
   <form method="post" action="{{ url_for('connections_application_brain') }}" id="app-brain-form">
-    {% for o in app_options %}
+    {% for o in offered %}
       <div class="field brain-option">
         <label class="checkbox-row brain-head">
-          <input type="radio" name="brain" value="{{ o.id }}" {{ 'disabled' if not o.available }}
-                 {{ 'checked' if o.id == checked_id }}>
+          <input type="radio" name="brain" value="{{ o.id }}"
+                 {{ 'checked' if o.id == brain_id }}>
           <span>
             <strong>{{ o.label }}</strong> —
             <span class="note">{{ 'Claude, with your Claude login' if o.id == 'claude' else (o.label ~ ' key, through pi') }}</span>
           </span>
         </label>
-        {% if not o.available %}<p class="note">{{ o.why_not }}</p>{% endif %}
+        {# BRAIN-003 (A6): the option's save-time real-call verdict #}
+        {% if o.verified %}
+          <p class="note">Answered a real call on {{ o.verified_at }} with {{ o.verified_model }}.</p>
+        {% else %}
+          <p class="note">Not verified with a real call yet — change the key to test it.</p>
+        {% endif %}
         <input type="text" name="model" value="{{ o.model }}" class="brain-model"
-               {{ 'disabled' if not o.available or o.id != checked_id }}>
+               {{ 'disabled' if o.id != brain_id }}>
         <p class="note">provider/model, for example zai/glm-5.3-flash</p>
       </div>
     {% endfor %}
-    <div class="actions-row">
-      <button type="submit" class="btn">Save</button>
-    </div>
   </form>
   <script>
-  // Only the model field of the CHECKED option submits: the server reads one "model"
-  // field, so every other option's field stays disabled (disabled inputs don't post).
+  // BRAIN-003 (A6): selected = saved (owner, 2026-11-29) — no Save button. Only the
+  // CHECKED option's model field submits (the server reads one "model" field; disabled
+  // inputs don't post), and ANY change in the form — picking a radio or editing the
+  // checked option's model — saves at once (POST -> 303 -> the page reloads with the
+  // flash). Without JS the card cannot save — accepted, the page already depends on
+  // JS for the same model-field rule.
   (function () {
     var form = document.getElementById('app-brain-form');
     if (!form) return;
@@ -125,10 +140,11 @@
         if (field) field.disabled = !radio || radio.disabled || !row || opt !== row;
       });
     };
-    form.addEventListener('change', sync);
+    form.addEventListener('change', function () { sync(); form.submit(); });
     sync();
   })();
   </script>
+  {% endif %}
 </div>
 
 {# Claude -------------------------------------------------------------------- #}
@@ -155,6 +171,11 @@
         <pre class="log">{{ (action_result.stdout ~ "\n" ~ action_result.stderr).strip() | truncate(600) }}</pre>
       {% endif %}
     </div>
+  {% endif %}
+
+  {% if action_result and action_name == 'claude_probe' and action_result.ok and action_result.message %}
+    {# BRAIN-003 (A4): an ok probe IS the decision — it set Claude as the AI for applications #}
+    <div class="banner ok" style="margin-top:12px;">{{ action_result.message }}</div>
   {% endif %}
 
   {% if action_result and action_name == 'claude_terminal' %}
@@ -201,20 +222,40 @@
       {% if not hint %}<p class="note">{{ meta.blurb }}</p>{% endif %}
       {% set test = key_tests.get(pid) %}
       {% if test %}<p class="note">Last test: {{ '✓ worked' if test.ok else '✗ failed' }} · {{ test.at }}</p>{% endif %}
-      <div class="actions-row">
-        <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
-          <input type="hidden" name="provider" value="{{ pid }}">
-          <input type="password" name="key" autocomplete="off" class="key-input"
-                 placeholder="{{ 'Replace key (tested on save)' if hint else 'Add your ' ~ (meta.label.split(' ')[0] | lower) ~ ' key (tested on save)' }}">
-          <button type="submit" class="btn small secondary">Save</button>
-        </form>
-        {% if hint %}
+      {% if hint and change_provider != pid %}
+        {# BRAIN-003 (A9): a stored key shows hints only — no input until Change is clicked #}
+        <div class="actions-row">
+          <a class="btn small secondary" href="{{ url_for('connections') }}?change={{ pid }}#intelligence">Change</a>
           <form method="post" action="{{ url_for('connections_keys_remove') }}">
             <input type="hidden" name="provider" value="{{ pid }}">
-            <button type="submit" class="btn small ghost">Remove</button>
+            <button type="submit" class="btn small ghost">Delete</button>
           </form>
-        {% endif %}
-      </div>
+        </div>
+      {% elif hint %}
+        {# BRAIN-003 (A9): Change clicked (or a failed change redirected here) — that
+           provider's input is revealed; saving re-runs the tested-on-save flow #}
+        <div class="actions-row">
+          <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
+            <input type="hidden" name="provider" value="{{ pid }}">
+            <input type="password" name="key" autocomplete="off" class="key-input"
+                   placeholder="New key (tested on save)">
+            <button type="submit" class="btn small secondary">Save</button>
+          </form>
+          <form method="post" action="{{ url_for('connections_keys_remove') }}">
+            <input type="hidden" name="provider" value="{{ pid }}">
+            <button type="submit" class="btn small ghost">Delete</button>
+          </form>
+        </div>
+      {% else %}
+        <div class="actions-row">
+          <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
+            <input type="hidden" name="provider" value="{{ pid }}">
+            <input type="password" name="key" autocomplete="off" class="key-input"
+                   placeholder="Add your {{ meta.label.split(' ')[0] | lower }} key (tested on save)">
+            <button type="submit" class="btn small secondary">Save</button>
+          </form>
+        </div>
+      {% endif %}
     </div>
   {% endfor %}
 </div>

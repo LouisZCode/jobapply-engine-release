@@ -105,6 +105,28 @@ trap 'rm -rf "$LOCKDIR"' EXIT
 
 JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply start || true
 
+# STEP 0a — intelligence check (BRAIN-003): ONE real call to the chosen AI — worker_lib.sh
+# probe, the same argv a round launches, under timeout|gtimeout when one exists — BEFORE
+# mail, Chrome or LinkedIn. A round whose brain cannot answer stops here and says why;
+# it must not die three times on LinkedIn and still end as "complete". The probe's own
+# line (`[probe] … answered: …` / `[probe] FAILED (…): …`) goes to the run log verbatim.
+# `bash …` because worker_lib.sh is tracked as mode 100644 (not executable).
+# The same PATH STEP 3 gives the worker, so claude/pi/gtimeout resolve exactly as in a round.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+PROBE_OUT="$(bash "$DIR/worker_lib.sh" probe 2>&1)"
+PROBE_RC=$?
+[[ -n "$PROBE_OUT" ]] && printf '%s\n' "$PROBE_OUT"
+if [[ "$PROBE_RC" -ne 0 ]]; then
+  # <reason>: what follows `[probe] FAILED (<worker>/<model>): ` — or, for a refusal (rc 64,
+  # nothing launched), the last stderr line that is not the keys-loaded note.
+  PROBE_REASON="$(printf '%s\n' "$PROBE_OUT" | sed -n 's/^\[probe\] FAILED ([^)]*): //p' | tail -1)"
+  [[ -n "$PROBE_REASON" ]] || PROBE_REASON="$(printf '%s\n' "$PROBE_OUT" | grep -v '^\[worker_lib\] keys loaded' | tail -1)"
+  echo "[0a] FAILED — the AI cannot be reached; not starting the round"
+  JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply 65 "intelligence unreachable: $PROBE_REASON" || true
+  notify "apply run stopped: the AI cannot be reached"
+  exit 65
+fi
+
 # STEP 0 — nightly mail sweep, run before AND after the apply round (see STEP 4 below) so
 # response mail filed overnight (or just now, mid-run) is reflected before/after applying.
 # Product guard (2026-08-19): the Gmail reader is optional. Without its venv + a stored

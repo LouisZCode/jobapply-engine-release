@@ -386,7 +386,9 @@ def status():
     caller (e.g. server.py's cv_extract harvest) has recorded a "harvest_error" on the
     persisted job, or the trace ended with a non-success subtype — the job process itself
     can exit 0 yet still have produced nothing usable, which isn't something a bare exit
-    code alone can say."""
+    code alone can say. BRAIN-003: a run whose round stopped at the pre-run intelligence
+    check reads "Stopped: the AI cannot be reached." — the log tail names the probe's reason.
+    """
     job = current_job()
     if not job:
         return {
@@ -452,6 +454,13 @@ def status():
     else:
         progress = 100
     error = job.get("harvest_error") or job.get("error") or ""
+    # BRAIN-003: the log tail is computed once here and reused both by the check below
+    # and the panel payload — a round that stopped at its step 0a intelligence check
+    # exits cleanly with ok=False, so only its own log line can say why.
+    tail = _tail(log_path, 12)
+    if (not error and job.get("status") == "done" and job.get("ok") is False
+            and re.search(r"^\[0a\] FAILED — the AI cannot be reached", tail, re.M)):
+        error = "Stopped: the AI cannot be reached."
     if job.get("status") == "stopped" and not error:
         error = "Stopped by you."
     elif job.get("status") == "timeout" and not error:
@@ -465,7 +474,7 @@ def status():
         "elapsed": round(elapsed, 1),
         "estimate_s": estimate,
         "progress": progress,
-        "log_tail": _tail(log_path, 12),
+        "log_tail": tail,
         "done": not running,
         "ok": job.get("ok"),
         "error": error,

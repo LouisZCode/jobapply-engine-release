@@ -24,6 +24,28 @@
 #                           WORKER, or pi without WORKER_MODEL); treat it as a failed run.
 #                           Before building the argv it calls _load_user_keys() below, so
 #                           every launch (both branches) inherits the user's stored keys.
+#   probe_worker            BRAIN-003: ONE real call that decides whether the chosen
+#                           intelligence answers — the routine runs it before every
+#                           round (a refused/failed probe stops the round before
+#                           LinkedIn). Fixed prompt "Reply with exactly: ok"; the SAME
+#                           argv invoke_worker builds (both binary overrides, the pi
+#                           sandbox, the --skill rule), under timeout|gtimeout (claude
+#                           60s, pi 90s) when one is on PATH, else without. Harness
+#                           stdout/stderr are captured to temp files — NOTHING passes
+#                           through; a real run prints EXACTLY ONE stdout line:
+#                           "[probe] <worker>/<model> answered: <reply, first 80
+#                           chars>" (rc 0 = harness exited 0 AND the reply contains
+#                           ok, case-insensitive) or "[probe] FAILED (<worker>/<model>):
+#                           <reason, <=200 chars>" (rc 65). Refusals match
+#                           invoke_worker: rc 64, the usual stderr line, nothing
+#                           launched. Temp output files and the pi agent dir are
+#                           removed on EVERY path. probe_worker [worker] [model]:
+#                           the arguments override the knobs (BRAIN-003 brief B1) —
+#                           worker must be claude|pi, model replaces WORKER_MODEL on
+#                           either branch — so the Connections page can test one
+#                           provider before it is saved as the choice. Never a key:
+#                           every loaded key VALUE is scrubbed to <key> before the
+#                           one line is printed; never the environment: no stamp.
 #
 # Both branches stamp what ACTUALLY ran by exporting JOBAPPLY_WORKER/JOBAPPLY_WORKER_MODEL
 # (the routine echoes them into the applications.worker/model columns; the model must
@@ -36,9 +58,23 @@
 #                       run_config.txt of the wrappers' working directory)
 #   WORKER_CLAUDE_BIN   claude branch binary     (default: $HOME/.local/bin/claude)
 #   WORKER_PI_BIN       pi branch binary         (default: pi on PATH, else $HOME/.pi/agent/bin/pi)
+#   WORKER_LIB_KEYS_FILE path to the key store _load_user_keys() reads (default: the
+#                       per-user store $JOBAPPLY_DATA/app/keys.json, else the legacy
+#                       app/keys.json next to the repo — the same lookup as without it)
 #   WORKER_LIB_DRY_RUN=1  print the argv (one token per line) instead of executing
+#                         (probe_worker prints "probe-argv:" first, then the tokens)
 #
-# Tests: app/tests/test_worker_lib.py (runs this library under WORKER_LIB_DRY_RUN=1).
+# Sub-command (run EXECUTED — `bash worker_lib.sh probe`, the way the routine calls
+# it — never sourced; the guard at the bottom keeps sourcing a pure library):
+#   probe [worker] [model]  run probe_worker and exit with its rc (BRAIN-003). No
+#                         argument: the saved knobs decide. With arguments the knobs
+#                         are overridden (worker: claude|pi, else the unknown-WORKER
+#                         refusal, rc 64; model: replaces WORKER_MODEL). A model
+#                         without a worker, or a third argument: one usage line, rc
+#                         64. Unknown sub-command: one usage line, rc 64.
+#
+# Tests: app/tests/test_worker_lib.py (runs this library under WORKER_LIB_DRY_RUN=1;
+# the probe cases use fake binaries — never a real claude or pi).
 # Pi rails: the pi branch loads .pi/extensions/jobapply-guard.ts — the same armed
 # guard_hook.py brains Claude gets (it only enforces when the wrapper exported
 # JOBAPPLY_GUARD=1, exactly like the Claude wiring), and that extension registers the
@@ -66,17 +102,23 @@ worker_knob() {
   return 0
 }
 
+# BRAIN-003: the one refusal line for an unknown worker — worker_name (a knob typo)
+# and probe_worker (an explicit probe argument) both print it, so the same mistake
+# refuses identically wherever it is caught. Stderr only, rc 64: fail CLOSED, a typo
+# must never silently run 50 applies on the wrong harness.
+_refuse_unknown_worker() {
+  printf 'worker_lib: unknown WORKER "%s" in %s (expected claude|pi) — refusing to launch\n' \
+    "$1" "$WORKER_CONFIG_PATH" >&2
+  return 64
+}
+
 worker_name() {
   local w
   w="$(worker_knob WORKER)"
   w="${w:-claude}"
   case "$w" in
     claude|pi) printf '%s\n' "$w" ;;
-    *)
-      printf 'worker_lib: unknown WORKER "%s" in %s (expected claude|pi) — refusing to launch\n' \
-        "$w" "$WORKER_CONFIG_PATH" >&2
-      return 64
-      ;;
+    *) _refuse_unknown_worker "$w" ;;
   esac
 }
 
@@ -94,7 +136,8 @@ worker_model() {
 #
 # Key file: the per-user store at $JOBAPPLY_DATA/app/keys.json, or — when no data root
 # is set — the old single-user layout at app/keys.json next to the repo. A missing file
-# means nothing to do. One python3 call turns the JSON into `ENV_NAME=value` lines
+# means nothing to do. WORKER_LIB_KEYS_FILE, when set, names the store outright (test
+# override — see the header's env overrides); unset, the lookup above runs unchanged. One python3 call turns the JSON into `ENV_NAME=value` lines
 # (mapping fixed below; empty values skipped); the shell reads them with
 # IFS='=' read -r and exports each. The file is what the user saved LAST, so it wins
 # over a value already in the environment; a provider absent from the file leaves the
@@ -131,9 +174,16 @@ PY
 }
 
 _load_user_keys() {
-  local key_file="${JOBAPPLY_DATA:+$JOBAPPLY_DATA/app/}keys.json"
-  if [[ -z "${JOBAPPLY_DATA:-}" ]]; then
-    key_file="$WORKER_LIB_DIR/../app/keys.json"
+  # BRAIN-003: the NAMES of the key variables this call exported — never values —
+  # published as a GLOBAL for probe_worker's key scrub. Reset FIRST (before the early
+  # returns) so a later call with fewer stored keys never leaves stale names behind.
+  WORKER_KEY_NAMES=()
+  local key_file="${WORKER_LIB_KEYS_FILE:-}"
+  if [[ -z "$key_file" ]]; then
+    key_file="${JOBAPPLY_DATA:+$JOBAPPLY_DATA/app/}keys.json"
+    if [[ -z "${JOBAPPLY_DATA:-}" ]]; then
+      key_file="$WORKER_LIB_DIR/../app/keys.json"
+    fi
   fi
   [[ -f "$key_file" ]] || return 0
   local name value env_name joined="" py_out=""
@@ -153,6 +203,11 @@ _load_user_keys() {
       OPENROUTER_API_KEY)       names+=(openrouter) ;;
     esac
   done <<< "$py_out"
+  # BRAIN-003: fill the scrub list. Guarded expansion: under set -u (run_scheduled.sh
+  # sources this library with set -uo pipefail) expanding an EMPTY array as
+  # "${arr[@]}" dies as "unbound variable" — always count first, exactly like the
+  # ${#names[@]} guard below.
+  [[ ${#loaded[@]} -gt 0 ]] && WORKER_KEY_NAMES=("${loaded[@]}")
   [[ ${#names[@]} -gt 0 ]] || return 0
   joined="${names[0]}"
   for ((i = 1; i < ${#names[@]}; i++)); do
@@ -172,26 +227,36 @@ _load_user_keys() {
   fi
 }
 
-invoke_worker() {
-  # $1 = prompt, $2 = max turns (claude branch only; pi has no turn cap — its "final
-  # message with no tool call ends the run" contract plays the same role).
-  local prompt="$1" max_turns="$2"
-  local worker model argv=()
-
-  worker="$(worker_name)" || return $?
-
-  # BRAIN-001c: before any launch — both branches below — the user's stored keys go
-  # into the environment the worker inherits.
-  _load_user_keys
-
+# BRAIN-003: the argv the selected harness runs — built ONCE here so invoke_worker()
+# and probe_worker() launch byte-for-byte the same thing (a probe answers "can this
+# brain run a round" only if it runs what a round runs; the existing dry-run tests
+# prove invoke_worker's printed argv is unchanged). Inputs: $1 = worker (claude|pi,
+# the caller already validated), $2 = prompt, $3 = max turns (claude branch only),
+# $4 = OPTIONAL model override (BRAIN-003: the probe's explicit
+# `probe <worker> <model>` argument — non-empty it replaces the WORKER_MODEL knob on
+# BOTH branches; invoke_worker never passes it). Sets the global array WORKER_ARGV,
+# WORKER_MODEL_ID (the resolved model, for the identity stamp and the [probe] line)
+# and — pi branch only — WORKER_AGENT_DIR, a fresh temporary PI_CODING_AGENT_DIR the
+# CALLER must remove (invoke_worker after the run; probe_worker on EVERY path).
+# rc=64 with the usual stderr line when pi has no WORKER_MODEL. bash 3.2: no namerefs
+# — the array travels as a global.
+_worker_argv() {
+  local worker="$1" prompt="$2" max_turns="$3" model_override="${4:-}"
+  local model pi_bin skill_dir
+  WORKER_ARGV=()
+  WORKER_AGENT_DIR=""
+  WORKER_MODEL_ID=""
   case "$worker" in
     claude)
       # The knob IS honored on this branch (BRAIN-001a): WORKER_MODEL pins the claude
-      # model too, default claude-haiku-5-5.
-      model="$(worker_model claude-haiku-5-5)"
-      export JOBAPPLY_WORKER="claude"
-      export JOBAPPLY_WORKER_MODEL="$model"
-      argv=("${WORKER_CLAUDE_BIN:-$HOME/.local/bin/claude}" -p "$prompt"
+      # model too, default claude-haiku-5-5. BRAIN-003: an explicit probe model wins.
+      if [[ -n "$model_override" ]]; then
+        model="$model_override"
+      else
+        model="$(worker_model claude-haiku-5-5)"
+      fi
+      WORKER_MODEL_ID="$model"
+      WORKER_ARGV=("${WORKER_CLAUDE_BIN:-$HOME/.local/bin/claude}" -p "$prompt"
             --model "$model"
             --max-turns "$max_turns"
             --output-format stream-json --verbose
@@ -199,16 +264,19 @@ invoke_worker() {
       ;;
     pi)
       # No default model: the model that ran must be recorded, so a nameless pi run is
-      # refused here (never a "pi-default" stamp of unknown identity).
-      model="$(worker_model "")"
-      if [[ -z "$model" ]]; then
-        printf 'worker_lib: WORKER_MODEL is not set — the model that ran must be recorded; set it on the Connections page\n' >&2
-        return 64
+      # refused here (never a "pi-default" stamp of unknown identity). BRAIN-003: an
+      # explicit probe model satisfies the same rule without a saved knob.
+      if [[ -n "$model_override" ]]; then
+        model="$model_override"
+      else
+        model="$(worker_model "")"
+        if [[ -z "$model" ]]; then
+          printf 'worker_lib: WORKER_MODEL is not set — the model that ran must be recorded; set it on the Connections page\n' >&2
+          return 64
+        fi
       fi
-      local pi_bin
+      WORKER_MODEL_ID="$model"
       pi_bin="${WORKER_PI_BIN:-$(command -v pi || echo "$HOME/.pi/agent/bin/pi")}"
-      export JOBAPPLY_WORKER="pi"
-      export JOBAPPLY_WORKER_MODEL="$model"
       # Guard/pace rails arrive via the repo adapter (-ne keeps discovery off so ONLY
       # that extension loads); -e builtin:mcp re-includes the built-in MCP support the
       # adapter's registered playwright/sqlite servers need (--approve trusts
@@ -218,29 +286,235 @@ invoke_worker() {
       # person at the keyboard. Credentials come from the product's key store as
       # environment variables (ZAI_API_KEY, OPENROUTER_API_KEY, …), which pi's built-in
       # providers read. Nothing is kept: no session file, the temp dir is removed.
-      local agent_dir
-      agent_dir="$(mktemp -d "${TMPDIR:-/tmp}/jobapply-pi.XXXXXX")"
-      export PI_CODING_AGENT_DIR="$agent_dir"
-      argv=("$pi_bin" -p "$prompt" --model "$model" --no-session
+      WORKER_AGENT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jobapply-pi.XXXXXX")"
+      export PI_CODING_AGENT_DIR="$WORKER_AGENT_DIR"
+      WORKER_ARGV=("$pi_bin" -p "$prompt" --model "$model" --no-session
             --approve -ne -ns -np --no-themes
             -e "$WORKER_LIB_DIR/../.pi/extensions/jobapply-guard.ts"
             -e builtin:mcp)
       # The CV builder skill lives with the user's data when a data root is set, else
       # with the repo checkout.
-      local skill_dir="${JOBAPPLY_DATA:-$WORKER_LIB_DIR/..}/.claude/skills/cv-builder"
-      [[ -d "$skill_dir" ]] && argv+=(--skill "$skill_dir")
+      skill_dir="${JOBAPPLY_DATA:-$WORKER_LIB_DIR/..}/.claude/skills/cv-builder"
+      [[ -d "$skill_dir" ]] && WORKER_ARGV+=(--skill "$skill_dir")
       ;;
   esac
+  return 0
+}
+
+invoke_worker() {
+  # $1 = prompt, $2 = max turns (claude branch only; pi has no turn cap — its "final
+  # message with no tool call ends the run" contract plays the same role).
+  local prompt="$1" max_turns="$2"
+  local worker rc
+
+  worker="$(worker_name)" || return $?
+
+  # BRAIN-001c: before any launch — both branches below — the user's stored keys go
+  # into the environment the worker inherits.
+  _load_user_keys
+
+  # BRAIN-003: the argv build lives in _worker_argv (shared with probe_worker); the
+  # identity stamps stay HERE — they book real rounds, probes are never recorded.
+  _worker_argv "$worker" "$prompt" "$max_turns" || return $?
+  export JOBAPPLY_WORKER="$worker"
+  export JOBAPPLY_WORKER_MODEL="$WORKER_MODEL_ID"
 
   if [[ "${WORKER_LIB_DRY_RUN:-0}" == "1" ]]; then
-    printf '%s\n' "${argv[@]}"
+    printf '%s\n' "${WORKER_ARGV[@]}"
+    # BRAIN-003 polish: nothing is launched on a dry run, so the pi sandbox dir
+    # _worker_argv made is removed here too, exactly as probe_worker's dry-run
+    # branch does — a dry run leaves no jobapply-pi.* dir behind.
+    [[ -n "${WORKER_AGENT_DIR:-}" ]] && rm -rf "$WORKER_AGENT_DIR"
     return 0
   fi
-  if [[ -n "${agent_dir:-}" ]]; then
-    "${argv[@]}"
-    local rc=$?
-    rm -rf "$agent_dir"
+  if [[ -n "${WORKER_AGENT_DIR:-}" ]]; then
+    "${WORKER_ARGV[@]}"
+    rc=$?
+    rm -rf "$WORKER_AGENT_DIR"
     return $rc
   fi
-  "${argv[@]}"
+  "${WORKER_ARGV[@]}"
 }
+
+# BRAIN-003: probe_worker — ONE real call that decides whether the chosen intelligence
+# answers; the routine runs it before every round (run_scheduled.sh STEP 0a,
+# apply_one.sh) so a round never opens LinkedIn for a brain that cannot be reached.
+# Arguments are OPTIONAL overrides of the knobs (brief B1): [worker] (claude|pi)
+# and/or [model], so one provider can be tested before it is saved as the choice; no
+# argument means the saved knobs decide. Same refusals as invoke_worker (rc 64, the usual stderr line, nothing launched),
+# then _load_user_keys exactly the same way (the user's stored keys ride in the
+# environment), then byte-for-byte the argv invoke_worker builds — under
+# timeout|gtimeout (claude 60s, pi 90s) when one is on PATH, else without. NOTHING
+# from the harness passes through: its stdout/stderr go to temp files, removed on
+# every path like the pi agent dir. In a real run exactly ONE stdout line:
+#   rc 0  "[probe] <worker>/<model> answered: <reply, first 80 chars>" — the harness
+#         exited 0 AND the reply contains "ok" (case-insensitive)
+#   rc 65 "[probe] FAILED (<worker>/<model>): <reason, <=200 chars>" — the harness
+#         exit code (or the timeout) and the last non-empty stderr line; exit 0
+#         without "ok" says so and shows the reply
+# The reply is pi's stdout as-is; claude's stream-json's LAST result event's "result"
+# field (the same read run_scheduled.sh STEP 3 makes on a round trace), falling back
+# to the raw stdout when no such event. Newlines collapse to spaces. Never a key:
+# every non-empty loaded key VALUE in the reply/reason text is replaced by the
+# literal <key> BEFORE the line is printed (and truncation happens after the scrub).
+# Never the environment: no stamp, no cost row.
+probe_worker() {
+  # BRAIN-003 overrides (brief B1): $1 = worker (claude|pi), $2 = model — each
+  # optional, each overriding the knobs file. Defaulted so a caller passing no
+  # arguments cannot trip set -u.
+  local worker="${1:-}" model_override="${2:-}"
+  local rc reply="" reason="" model timeout_bin out_file err_file secs line last_err kn kv
+
+  # A model without a worker, or a third argument: one usage line, rc 64, nothing
+  # launched. No arguments at all: the saved knobs decide exactly as before.
+  if [[ -n "${3:-}" || ( -z "$worker" && -n "$model_override" ) ]]; then
+    printf 'worker_lib: usage: worker_lib.sh probe [worker] [model]\n' >&2
+    return 64
+  fi
+  if [[ -n "$worker" ]]; then
+    # Explicit worker: only claude|pi, with the SAME refusal line worker_name prints.
+    case "$worker" in
+      claude|pi) : ;;
+      *)
+        _refuse_unknown_worker "$worker"
+        return 64
+        ;;
+    esac
+  else
+    worker="$(worker_name)" || return $?
+  fi
+  _load_user_keys
+  # The 4th argument is the model override (empty = the knob — the argv stays
+  # byte-for-byte the invoke_worker one); WORKER_MODEL_ID is what the line reports.
+  _worker_argv "$worker" "Reply with exactly: ok" 1 "${model_override:-}" || return $?
+  model="$WORKER_MODEL_ID"
+
+  if [[ "${WORKER_LIB_DRY_RUN:-0}" == "1" ]]; then
+    printf 'probe-argv:\n'
+    printf '%s\n' "${WORKER_ARGV[@]}"
+    [[ -n "$WORKER_AGENT_DIR" ]] && rm -rf "$WORKER_AGENT_DIR"
+    return 0
+  fi
+
+  out_file="$(mktemp "${TMPDIR:-/tmp}/jobapply-probe.XXXXXX")" || {
+    printf '[probe] FAILED (%s/%s): could not create a temp output file\n' "$worker" "$model"
+    [[ -n "$WORKER_AGENT_DIR" ]] && rm -rf "$WORKER_AGENT_DIR"
+    return 65
+  }
+  err_file="$(mktemp "${TMPDIR:-/tmp}/jobapply-probe.XXXXXX")" || {
+    printf '[probe] FAILED (%s/%s): could not create a temp output file\n' "$worker" "$model"
+    rm -f "$out_file"
+    [[ -n "$WORKER_AGENT_DIR" ]] && rm -rf "$WORKER_AGENT_DIR"
+    return 65
+  }
+
+  # A probe must never hang a round's start: cap it when a timeout binary exists
+  # (macOS coreutils ships gtimeout; the plain "timeout" is the usual Linux name).
+  secs=60
+  [[ "$worker" == "pi" ]] && secs=90
+  timeout_bin="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || true)"
+  rc=0
+  if [[ -n "$timeout_bin" ]]; then
+    "$timeout_bin" "$secs" "${WORKER_ARGV[@]}" </dev/null >"$out_file" 2>"$err_file" || rc=$?
+  else
+    "${WORKER_ARGV[@]}" </dev/null >"$out_file" 2>"$err_file" || rc=$?
+  fi
+
+  # The reply (BRAIN-003): pi's stdout; claude's LAST stream-json result event's
+  # "result" field, raw stdout as fallback — the same read run_scheduled.sh STEP 3
+  # makes. Newlines collapse to spaces for the one-line report.
+  reply="$(<"$out_file")"
+  if [[ "$worker" == "claude" ]]; then
+    reply="$(python3 -c '
+import json, sys
+res = None
+with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        try:
+            ev = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            res = ev
+if res is None:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
+        sys.stdout.write(fh.read())
+else:
+    sys.stdout.write(res.get("result") or "")
+' "$out_file")" || reply=""
+  fi
+  reply="${reply//$'\n'/ }"
+
+  if [[ $rc -eq 0 ]] && printf '%s' "$reply" | grep -qi 'ok'; then
+    # BRAIN-003: never a key on the answered line. Every non-empty loaded key VALUE
+    # found in the text becomes the literal <key>; names come from WORKER_KEY_NAMES
+    # (filled by _load_user_keys), values are read from the environment by indirect
+    # expansion, and the quoted pattern matches literally. bash 3.2: guard the EMPTY
+    # array — "${arr[@]}" under set -u is an "unbound variable" error.
+    if [[ ${#WORKER_KEY_NAMES[@]} -gt 0 ]]; then
+      for kn in "${WORKER_KEY_NAMES[@]}"; do
+        kv="${!kn}"            # indirect expansion, bash 3.2
+        [[ -n "$kv" ]] || continue
+        reply="${reply//"$kv"/<key>}"   # quoted pattern = literal match
+        reason="${reason//"$kv"/<key>}"
+      done
+    fi
+    printf '[probe] %s/%s answered: %s\n' "$worker" "$model" "${reply:0:80}"
+    rm -f "$out_file" "$err_file"
+    [[ -n "$WORKER_AGENT_DIR" ]] && rm -rf "$WORKER_AGENT_DIR"
+    return 0
+  fi
+
+  if [[ $rc -eq 0 ]]; then
+    # The harness ran fine and said something else — show what it said instead.
+    reason="harness exit code 0 — reply did not contain ok — ${reply:0:80}"
+  else
+    reason="harness exit code $rc"
+    if [[ -n "$timeout_bin" && $rc -eq 124 ]]; then
+      reason="timed out after ${secs}s"
+    fi
+    # The last non-empty stderr line names the failure (read loop, not a pipe: no
+    # subshell, and a missing trailing newline still counts). Empty stderr says so.
+    last_err=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -n "$line" ]] && last_err="$line"
+    done < "$err_file"
+    [[ -n "$last_err" ]] || last_err="no stderr"
+    reason="${reason} — ${last_err}"
+  fi
+  # BRAIN-003: the same scrub on the FAILED line — it carries the harness's stderr,
+  # and a key can surface there; truncation to 200 chars happens only AFTER it.
+  if [[ ${#WORKER_KEY_NAMES[@]} -gt 0 ]]; then
+    for kn in "${WORKER_KEY_NAMES[@]}"; do
+      kv="${!kn}"            # indirect expansion, bash 3.2
+      [[ -n "$kv" ]] || continue
+      reply="${reply//"$kv"/<key>}"   # quoted pattern = literal match
+      reason="${reason//"$kv"/<key>}"
+    done
+  fi
+  printf '[probe] FAILED (%s/%s): %s\n' "$worker" "$model" "${reason:0:200}"
+  rm -f "$out_file" "$err_file"
+  [[ -n "$WORKER_AGENT_DIR" ]] && rm -rf "$WORKER_AGENT_DIR"
+  return 65
+}
+
+# ------------------------------------------------------------------------------
+# Sub-command (BRAIN-003) — EXECUTED, not sourced: `bash worker_lib.sh probe` is how
+# the routine checks the chosen intelligence before every round. The guard keeps this
+# block dead when the file is sourced, so sourcing stays a pure library.
+# ------------------------------------------------------------------------------
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  case "${1:-}" in
+    probe)
+      probe_worker "${@:2}"
+      exit $?
+      ;;
+    "")
+      exit 0   # executed with no argument: nothing to do
+      ;;
+    *)
+      printf 'usage: worker_lib.sh probe [worker] [model] — one real call that decides whether the chosen intelligence answers (rc 0 answered, 65 failed, 64 refused)\n' >&2
+      exit 64
+      ;;
+  esac
+fi

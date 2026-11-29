@@ -37,7 +37,7 @@ once), so the tests give each test a fresh data root and re-import the app:
 
 ```
 python3 -m venv app/.venv
-app/.venv/bin/pip install -r app/requirements.txt pytest httpx   # pytest + httpx are dev-only
+app/.venv/bin/pip install -r app/requirements.txt -r app/requirements-dev.txt   # -dev is dev-only
 app/.venv/bin/python3 -m pytest app/tests -q
 ```
 
