@@ -134,19 +134,29 @@ worker_model() {
 # spawn injection only ever saw the old single-user file — a key saved after the app
 # started, or any per-user key, never reached the worker.
 #
+# BRAIN-003 Stage 3a — one Z.ai key, two platform names; the model id picks the
+# platform: `zai/<model>` = the Coding-Plan endpoint api.z.ai and reads ZAI_API_KEY;
+# `zai-coding-cn/<model>` = the Coding-Plan endpoint open.bigmodel.cn and reads
+# ZAI_CODING_CN_API_KEY (pi 1.7.0 catalog). ONE stored provider `zai` is ONE Z.ai key
+# that may belong to either platform, so it is exported under BOTH names; a legacy
+# stored `zai_cn` entry keeps its single mapping.
+#
 # Key file: the per-user store at $JOBAPPLY_DATA/app/keys.json, or — when no data root
 # is set — the old single-user layout at app/keys.json next to the repo. A missing file
 # means nothing to do. WORKER_LIB_KEYS_FILE, when set, names the store outright (test
-# override — see the header's env overrides); unset, the lookup above runs unchanged. One python3 call turns the JSON into `ENV_NAME=value` lines
-# (mapping fixed below; empty values skipped); the shell reads them with
-# IFS='=' read -r and exports each. The file is what the user saved LAST, so it wins
-# over a value already in the environment; a provider absent from the file leaves the
-# environment alone. Values are NEVER echoed — only names: the log line
-# "[worker_lib] keys loaded: <providers>", plus in WORKER_LIB_DRY_RUN=1 mode one
-# `key-env: <ENV_NAME>` line per exported variable.
+# override — see the header's env overrides); unset, the lookup above runs unchanged.
+# One python3 call turns the JSON into `provider:ENV_NAME=value` lines — one line per
+# exported variable, a stored `zai` entry under BOTH platform names, a legacy `zai_cn`
+# entry under its one; the shell reads them with IFS= read -r (no splitting), splits
+# provider / env name / value on the FIRST ':' and the FIRST '=' — a value may itself
+# contain '=' or ':' — and exports each. The file is what the user saved LAST, so it
+# wins over a value already in the environment; a provider absent from the file leaves
+# the environment alone. Values are NEVER echoed — only names: the log line
+# "[worker_lib] keys loaded: <providers>" (each STORED provider once), plus in
+# WORKER_LIB_DRY_RUN=1 mode one `key-env: <ENV_NAME>` line per exported variable.
 #
-# The python half of _load_user_keys: prints `ENV_NAME=value` lines for every key
-# stored in the key file. Kept in its own function so the heredoc stays at shell top
+# The python half of _load_user_keys: prints `provider:ENV_NAME=value` lines for every
+# key stored in the key file. Kept in its own function so the heredoc stays at shell top
 # level — bash 3.2 (macOS's /bin/bash) mis-parses a heredoc nested inside a command
 # substitution. Empty/unreadable store: prints nothing, exits 0.
 _keys_env_lines() {
@@ -154,22 +164,32 @@ _keys_env_lines() {
 import json
 import sys
 
-# provider id -> env var, the same mapping lib/keys.py's PROVIDERS carry
+# BRAIN-003 Stage 3a: provider id -> tuple of env names (the same mapping lib/keys.py's
+# PROVIDERS carry, one Z.ai key under both platform names). A stored `zai` entry exports
+# under BOTH names; a legacy `zai_cn` entry keeps its single mapping. The ORDER matters:
+# zai_cn FIRST, so when the store transiently holds BOTH zai and zai_cn the zai entry is
+# exported LAST and wins the shared ZAI_CODING_CN_API_KEY (last export wins). The model
+# id picks the platform: zai/<model> = api.z.ai (ZAI_API_KEY); zai-coding-cn/<model> =
+# open.bigmodel.cn (ZAI_CODING_CN_API_KEY); pi 1.7.0 catalog.
 MAPPING = (
-    ("zai", "ZAI_API_KEY"),
-    ("zai_cn", "ZAI_CODING_CN_API_KEY"),
-    ("codex", "OPENAI_API_KEY"),
-    ("openrouter", "OPENROUTER_API_KEY"),
+    ("zai_cn", ("ZAI_CODING_CN_API_KEY",)),
+    ("zai", ("ZAI_API_KEY", "ZAI_CODING_CN_API_KEY")),
+    ("codex", ("OPENAI_API_KEY",)),
+    ("openrouter", ("OPENROUTER_API_KEY",)),
 )
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
         data = json.load(fh)
 except Exception:
     raise SystemExit(0)  # unreadable store: nothing to inject, never an error
-for provider, env_name in MAPPING:
+for provider, env_names in MAPPING:
     key = (data.get(provider) or {}).get("key") or ""
-    if key:  # skip empty values
-        print("%s=%s" % (env_name, key))
+    if not key:  # skip empty values
+        continue
+    for env_name in env_names:
+        # one line per exported variable: provider:ENV_NAME=value — the shell takes
+        # everything after the FIRST '=' as the value (it may contain '=' or ':')
+        print("%s:%s=%s" % (provider, env_name, key))
 PY
 }
 
@@ -186,21 +206,31 @@ _load_user_keys() {
     fi
   fi
   [[ -f "$key_file" ]] || return 0
-  local name value env_name joined="" py_out=""
+  local line provider rest name value env_name joined="" py_out="" seen=""
   local loaded=() names=()
-  # One python3 call prints `ENV_NAME=value` lines (captured, not piped — a pipe
-  # would run this loop in a subshell and lose the exports); the shell reads them
-  # with IFS='=' read -r and exports each below.
+  # BRAIN-003 Stage 3a: one python3 call prints `provider:ENV_NAME=value` lines — one
+  # per exported variable, a stored `zai` entry under BOTH platform names (captured,
+  # not piped — a pipe would run this loop in a subshell and lose the exports); the
+  # shell reads each line WHOLE (IFS= read -r), splits provider / env name / value on
+  # the FIRST ':' and the FIRST '=' — a value may itself contain '=' or ':' — and
+  # exports each below.
   py_out="$(_keys_env_lines "$key_file")" || true
-  while IFS='=' read -r name value; do
-    [[ -n "$name" ]] || continue
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    provider="${line%%:*}"
+    rest="${line#*:}"
+    name="${rest%%=*}"
+    value="${rest#*=}"
+    [[ -n "$provider" && -n "$name" && -n "$value" ]] || continue
     export "$name=$value"
     loaded+=("$name")
-    case "$name" in
-      ZAI_API_KEY)              names+=(zai) ;;
-      ZAI_CODING_CN_API_KEY)    names+=(zai_cn) ;;
-      OPENAI_API_KEY)           names+=(codex) ;;
-      OPENROUTER_API_KEY)       names+=(openrouter) ;;
+    # each STORED provider is logged ONCE however many env names it exports: a zai
+    # entry logs exactly `zai` (never "zai, zai" and never "zai, zai_cn"); a legacy
+    # zai_cn entry logs `zai_cn`. seen = the providers already listed.
+    case " $seen " in
+      *" $provider "*) : ;;
+      *) seen="$seen $provider"
+         names+=("$provider") ;;
     esac
   done <<< "$py_out"
   # BRAIN-003: fill the scrub list. Guarded expansion: under set -u (run_scheduled.sh

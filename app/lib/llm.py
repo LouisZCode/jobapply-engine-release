@@ -20,6 +20,13 @@ application_options()/application_brain()/set_application_brain() below — a
 separate choice from this module's helper brains, saved to app_state and pushed to
 the engine as run_config WORKER/WORKER_MODEL switches. BRAIN-003: each application
 option also reports `verified` — whether that intelligence answered a real call.
+
+BRAIN-003 Stage 3b (2026-11-30): ONE Z.ai entry. The stored provider `zai` is ONE
+key that may belong to either Z.ai platform — the model id picks the platform
+(`zai/<model>` = Coding Plan on api.z.ai, `zai-coding-cn/<model>` = Coding Plan on
+open.bigmodel.cn) — so the separate `zai_cn` provider id is retired. Legacy
+`zai_cn` ids already in app_state (saved brain, saved models, probe records) read
+as `zai`; a read never rewrites app_state, a save normalizes the store.
 """
 
 import json
@@ -43,16 +50,39 @@ DEFAULT_MODELS = {"zai": "glm-5.3-flash", "codex": None, "openrouter": None}
 APPLICATION_MODELS = {
     "claude": "claude-haiku-5-5",
     "zai": "zai/glm-5.3-flash",
-    "zai_cn": "zai-coding-cn/glm-5.3-flash",
     "openrouter": "openrouter/z-ai/glm-5.3-flash",
     "codex": "openai/gpt-5.4-mini",
 }
 # Which harness an option runs through — every id not listed here runs through pi.
 HARNESS = {"claude": "claude"}
 
+# BRAIN-003 Stage 3b: legacy provider ids that now read as their current one —
+# `zai_cn` is retired (`zai` is ONE key; the model id picks the Z.ai platform).
+_LEGACY_IDS = {"zai_cn": "zai"}
+
+
+def _current_id(pid):
+    """The current id for a provider id: a legacy id maps to its replacement
+    (`zai_cn` -> `zai`), every other id passes through unchanged."""
+    return _LEGACY_IDS.get(pid, pid)
+
+
+def _legacy_mapped(store):
+    """A copy of an app_state mapping (saved models / probe records) with legacy ids
+    renamed to their current ones. LEGACY entries go in first and current entries
+    second, so a current `zai` entry wins when the store transiently holds both.
+    A read helper: nothing here rewrites app_state."""
+    out = {}
+    for legacy_id, current_id in _LEGACY_IDS.items():
+        if legacy_id in store:
+            out[current_id] = store[legacy_id]
+    for pid, value in store.items():
+        out[_current_id(pid)] = value
+    return out
+
+
 _CHAT_URLS = {
     "zai": "https://api.z.ai/api/paas/v4/chat/completions",
-    "zai_cn": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
     "codex": "https://api.openai.com/v1/chat/completions",
     "openrouter": "https://openrouter.ai/api/v1/chat/completions",
 }
@@ -103,8 +133,10 @@ def application_options():
     """
     st = state.load_state()
     hints = keys.hints()
-    saved = st.get("application_models") or {}
-    tests = st.get("key_test_results") or {}  # BRAIN-003: per-provider probe records
+    # BRAIN-003 Stage 3b: legacy ids (`zai_cn`) read as their current one (`zai`) —
+    # a read never rewrites app_state.
+    saved = _legacy_mapped(st.get("application_models") or {})
+    tests = _legacy_mapped(st.get("key_test_results") or {})  # BRAIN-003: per-provider probe records
     out = []
     for pid in APPLICATION_MODELS:
         model = saved.get(pid) or APPLICATION_MODELS[pid]
@@ -166,7 +198,8 @@ def application_brain():
     The Connections page uses this to pre-check the radio and to warn when the choice
     stopped working."""
     st = state.load_state()
-    brain_id = (st.get("application_brain") or "").strip()
+    # BRAIN-003 Stage 3b: a legacy saved id (`zai_cn`) reads as its current one.
+    brain_id = _current_id((st.get("application_brain") or "").strip())
     if not brain_id:
         return None, None, None
     model = (st.get("application_model") or "").strip()
@@ -176,11 +209,13 @@ def application_brain():
     return None, None, None
 
 
-def set_application_brain(brain_id, model):
-    """Validates and saves the application AI, then writes the engine's switches
-    (run_config WORKER/WORKER_MODEL — read fresh by every run). Raises ValueError with
-    a short message on a bad choice; returns the validated option. actions is imported
-    here, not at the top, to stay out of any import cycle.
+def validate_application_brain(brain_id, model):
+    """BRAIN-003 Stage 3b: the validation half of set_application_brain — checks the
+    choice (unknown option, unavailable option, empty model, spaces in model, too
+    long) with the SAME ValueError messages and returns the validated option,
+    saving NOTHING. The save route runs validate -> probe -> set (the probe half is
+    the dashboard CM's), so a save only happens for a choice that already passed
+    this exact check.
     """
     brain_id = (brain_id or "").strip()
     model = (model or "").strip()
@@ -197,9 +232,26 @@ def set_application_brain(brain_id, model):
         raise ValueError("The model can't contain spaces — it's one id, like zai/glm-5.3-flash.")
     if len(model) > 80:
         raise ValueError("The model is too long (80 characters at most).")
+    return option
+
+
+def set_application_brain(brain_id, model):
+    """Validates and saves the application AI, then writes the engine's switches
+    (run_config WORKER/WORKER_MODEL — read fresh by every run). Raises ValueError with
+    a short message on a bad choice; returns the validated option. The validation is
+    validate_application_brain() (BRAIN-003 Stage 3b); actions is imported here, not
+    at the top, to stay out of any import cycle.
+    """
+    option = validate_application_brain(brain_id, model)
+    brain_id = option["id"]
+    model = (model or "").strip()
 
     models = dict(state.load_state().get("application_models") or {})
     models[brain_id] = model
+    for legacy_id in _LEGACY_IDS:
+        # BRAIN-003 Stage 3b: ONE Z.ai entry — a save drops a legacy `zai_cn` key
+        # (reads already map it; the store itself normalizes on the next save).
+        models.pop(legacy_id, None)
     state.update_state(
         application_brain=brain_id,
         application_model=model,

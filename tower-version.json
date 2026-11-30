@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "notes": "BRAIN-003: the AI is tested with a real call before every round; Connections saves only an answering AI",
-  "engine": "34e9c95b5b35bd1a8ed5e39a81a8581346e62700",
-  "date": "2026-11-29T18:42:36Z"
+  "notes": "BRAIN-003: one Z.ai entry tested on both platforms, one connection at a time, Chrome finds a free port",
+  "engine": "53167a01a2d968fcadd16a9dea53fac90292c329",
+  "date": "2026-11-30T14:03:46Z"
 }

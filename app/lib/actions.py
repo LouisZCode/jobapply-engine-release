@@ -27,16 +27,16 @@ from . import paths, state  # noqa: E402  (state: M3 schedule-toggle persistence
 
 from . import paths, state
 
-# The pipeline's dedicated Chrome-Agent profile always runs its DevTools port here —
-# see claude_applicator/launch_chrome.sh, which this module shells out to.
-# MULTI-001: per-user overrides — the launcher env-passes both values to
+# The pipeline's dedicated Chrome-Agent profile runs its DevTools port on the port
+# CONFIGURED for it — see claude_applicator/launch_chrome.sh, which this module shells
+# out to. MULTI-001: per-user overrides — the launcher env-passes both values to
 # launch_chrome.sh; unset env = byte-identical legacy behavior (9222, shared profile).
+# BRAIN-003 Stage 3b: when that port is taken, the launcher walks UP to a free one and
+# reports it (LAST stdout line `CDP_PORT=<n>`, plus the file paths.CDP_PORT_FILE —
+# PORT-001). This constant stays the CONFIGURED port (it is what the launcher is
+# given); the CDP helpers below build their URL per call from state.cdp_port()
+# (reported port, else this configured one) instead of baking one URL at import.
 CDP_PORT = int(os.environ.get("JOBAPPLY_CDP_PORT", "9222"))
-CDP_BASE = "http://127.0.0.1:{}".format(CDP_PORT)
-CDP_JSON_URL = "{}/json".format(CDP_BASE)
-# No url param: this Chrome build ignores it (the tab always opens on about:blank);
-# navigation happens separately over the DevTools WebSocket (_ws_navigate).
-CDP_NEW_TAB_URL = "{}/json/new".format(CDP_BASE)
 
 # MULTI-001: desired Chrome user-data-dir for the honest-browser launcher (real Chrome
 # via open -na — never Playwright-spawned). Default unchanged: the shared Chrome-Agent
@@ -117,22 +117,33 @@ def init_db():
 # Connections (gated)
 # ------------------------------------------------------------------------------
 
-def _cdp_list_tabs(timeout=2):
-    with urllib.request.urlopen(CDP_JSON_URL, timeout=timeout) as resp:
+def _cdp_list_tabs(timeout=2, port=None):
+    # BRAIN-003 Stage 3b: the URL is built per call — the launcher's reported port
+    # when there is one, else the configured one (state.cdp_port()).
+    with urllib.request.urlopen(
+        "http://127.0.0.1:{}/json".format(port or state.cdp_port()), timeout=timeout
+    ) as resp:
         return json.load(resp)
 
 
-def _cdp_open_blank_tab(timeout=3):
+def _cdp_open_blank_tab(timeout=3, port=None):
+    # No url param: this Chrome build ignores it (the tab always opens on about:blank);
+    # navigation happens separately over the DevTools WebSocket (_ws_navigate).
     # Modern Chrome's /json/new only accepts PUT (GET is rejected). The new tab lands
     # on about:blank — but crucially this materializes a WINDOW even when Chrome is
     # running windowless (--no-startup-window background respawn).
-    req = urllib.request.Request(CDP_NEW_TAB_URL, method="PUT")
+    req = urllib.request.Request(
+        "http://127.0.0.1:{}/json/new".format(port or state.cdp_port()), method="PUT"
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp)
 
 
-def _cdp_activate_tab(target_id, timeout=2):
-    urllib.request.urlopen("{}/json/activate/{}".format(CDP_BASE, target_id), timeout=timeout)
+def _cdp_activate_tab(target_id, timeout=2, port=None):
+    urllib.request.urlopen(
+        "http://127.0.0.1:{}/json/activate/{}".format(port or state.cdp_port(), target_id),
+        timeout=timeout,
+    )
 
 
 def _ws_navigate(ws_url, url, timeout=5):
@@ -200,8 +211,9 @@ def _linkedin_result(ok, message, script_result=None):
     }
 
 
-def _wait_linkedin_state(wait_s=8):
-    """Polls briefly after opening LinkedIn. Returns "logged_in" (a /feed tab was seen —
+def _wait_linkedin_state(wait_s=8, port=None):
+    """Polls briefly after opening LinkedIn, against `port` (BRAIN-003 Stage 3b) or
+    the effective port. Returns "logged_in" (a /feed tab was seen —
     state.linkedin_login_status has already PERSISTED the green check at that moment, so
     the user can close the window right away without losing it; this was a real bug:
     verification used to depend on the page poll finding the tab still open later),
@@ -209,12 +221,12 @@ def _wait_linkedin_state(wait_s=8):
     normal fresh-user case), or "no_tab"."""
     last = "no_tab"
     for _ in range(wait_s):
-        if state.linkedin_login_status(timeout=1.0) == "logged_in":
+        if state.linkedin_login_status(timeout=1.0, port=port) == "logged_in":
             return "logged_in"
         try:
             if any(
                 t.get("type") == "page" and "linkedin.com" in (t.get("url") or "")
-                for t in _cdp_list_tabs()
+                for t in _cdp_list_tabs(port=port)
             ):
                 last = "open_not_signed_in"
         except (urllib.error.URLError, OSError, ValueError):
@@ -234,6 +246,19 @@ _LINKEDIN_STATE_RESULTS = {
 }
 
 
+def _reported_port(stdout):
+    """BRAIN-003 Stage 3b (PORT-001): the port the Chrome launcher reports — its LAST
+    stdout line of exactly `CDP_PORT=<digits>` (lines are stripped; anything else on
+    the line disqualifies it). None when no such line: the launcher is then too old to
+    report, and the caller falls back to the cdp_port file / the configured port."""
+    port = None
+    for line in (stdout or "").splitlines():
+        m = re.fullmatch(r"CDP_PORT=(\d+)", line.strip())
+        if m:
+            port = int(m.group(1))
+    return port
+
+
 def launch_linkedin_chrome():
     """Gets a VISIBLE LinkedIn tab in front of the user, whatever state Chrome-Agent is
     in — including the windowless leftover Chrome's own background mode respawns with
@@ -245,7 +270,8 @@ def launch_linkedin_chrome():
         a window even on the windowless instance) and Page.navigate it over the
         DevTools WebSocket (see _ws_navigate); other tabs are never touched, so a
         mid-flight apply run can't be disturbed
-      - port unreachable -> cold launch via launch_chrome.sh (opens the feed URL)"""
+      - port unreachable -> cold launch via launch_chrome.sh (opens the feed URL);
+        the launcher's reported port (PORT-001) is polled and returned as cdp_port"""
     if test_mode():
         return _stub(
             "LinkedIn Chrome launcher",
@@ -262,17 +288,25 @@ def launch_linkedin_chrome():
             ["bash", paths.LAUNCH_CHROME_SH], timeout=30,
             # MULTI-001: env overlay — launcher script reads JOBAPPLY_CHROME_PROFILE /
             # JOBAPPLY_CDP_PORT; the launch mechanism itself (open -na real Chrome) is
-            # untouched.
+            # untouched. The value stays the CONFIGURED port: the launcher walks up
+            # from there when it's taken (BRAIN-003 Stage 3b / PORT-001).
             env={"JOBAPPLY_CHROME_PROFILE": CHROME_PROFILE, "JOBAPPLY_CDP_PORT": str(CDP_PORT)},
         )
-        outcome = _wait_linkedin_state()
+        # BRAIN-003 Stage 3b: poll the port Chrome-Agent ACTUALLY runs on — the
+        # launcher's stdout report, else the cdp_port file it just wrote, else the
+        # configured port (launcher too old to report).
+        port = (_reported_port(script_result.get("stdout") or "")
+                or state.reported_cdp_port() or CDP_PORT)
+        outcome = _wait_linkedin_state(port=port)
         _activate_chrome_app()
         ok, message = _LINKEDIN_STATE_RESULTS[outcome]
         if outcome == "no_tab":
             message = ("Chrome launched but LinkedIn didn't open — in the Chrome "
                        "window, go to linkedin.com and sign in. This page still turns "
                        "green by itself.")
-        return _linkedin_result(ok, message, script_result)
+        result = _linkedin_result(ok, message, script_result)
+        result["cdp_port"] = port
+        return result
 
     li = next(
         (t for t in tabs if t.get("type") == "page" and "linkedin.com" in (t.get("url") or "")),

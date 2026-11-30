@@ -112,8 +112,36 @@ _USAGE_LIMIT_RE = re.compile(r"limit reached|usage limit|rate limit|out of usage
 _USAGE_RESET_RE = re.compile(r"(?:resets?|try again)[^.]*?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", re.I)
 
 # MULTI-001: mirror of actions.CDP_PORT (importing actions from here would be circular —
-# actions imports state). Unset env = the same 9222 as always.
+# actions imports state). Unset env = the same 9222 as always. BRAIN-003 Stage 3b: this
+# is the CONFIGURED port and stays the fallback — the launcher may walk up to a free
+# port and report the one it actually bound (PORT-001), see cdp_port() below.
 _CDP_PORT = int(os.environ.get("JOBAPPLY_CDP_PORT", "9222"))
+
+
+def reported_cdp_port():
+    """BRAIN-003 Stage 3b: the port the engine's Chrome launcher last reported —
+    launch_chrome.sh walks up from the configured port when it's taken and reports the
+    port it actually bound, both as the LAST stdout line `CDP_PORT=<n>` and in the file
+    paths.CDP_PORT_FILE (PORT-001). The run wrappers remove that file at the start of
+    every run and the launcher rewrites it after every launch or reuse, so an existing
+    file always names the port Chrome-Agent actually runs on. None when the file is
+    absent or holds anything but a port number."""
+    try:
+        with open(paths.CDP_PORT_FILE, encoding="utf-8") as fh:
+            text = (fh.read() or "").strip()
+    except OSError:
+        return None
+    if not re.fullmatch(r"\d+", text):
+        return None
+    port = int(text)
+    return port if 1 <= port <= 65535 else None
+
+
+def cdp_port():
+    """The port Chrome-Agent actually runs on: the launcher's last report when there
+    is one, otherwise the configured port (_CDP_PORT above — env JOBAPPLY_CDP_PORT at
+    import, default 9222)."""
+    return reported_cdp_port() or _CDP_PORT
 
 
 def claude_usage_hint():
@@ -147,20 +175,22 @@ def chrome_installed():
     return any(os.path.isdir(p) for p in paths.CHROME_APP_CANDIDATES)
 
 
-def linkedin_login_status(timeout=1.0):
-    """Three-state read of the pipeline's dedicated Chrome-Agent profile (CDP port, see
-    _CDP_PORT above):
+def linkedin_login_status(timeout=1.0, port=None):
+    """Three-state read of the pipeline's dedicated Chrome-Agent profile (CDP port,
+    see cdp_port() above — the launcher's reported port when there is one, else the
+    configured one; an explicit `port` wins):
     "logged_in" (some page tab's URL starts with the LinkedIn feed — a logged-out visit
     to /feed redirects to a login page instead, so this is a reliable signed-in signal),
     "chrome_up" (the debug port answers but no feed tab yet), or "no_chrome" (port
     unreachable). The first time "logged_in" is observed, persists linkedin_confirmed so
     the badge stays green even after Chrome-Agent is later closed (the li_at cookie
     itself lives on in the Chrome profile regardless)."""
+    port = port or cdp_port()
     if os.environ.get("APP_TEST") == "1":
         result = os.environ.get("APP_TEST_LINKEDIN", "no_chrome")
     else:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:{}/json".format(_CDP_PORT), timeout=timeout) as resp:
+            with urllib.request.urlopen("http://127.0.0.1:{}/json".format(port), timeout=timeout) as resp:
                 tabs = json.load(resp)
         except (urllib.error.URLError, OSError, ValueError):
             return "no_chrome"
@@ -251,14 +281,23 @@ def own_launch_agent_plists():
     return [(p, u) for p, u in installed_launch_agent_plists() if u == wanted]
 
 
+def application_connected():
+    """BRAIN-003 Stage 3b, S5: "An AI connected" is true ONLY when the one connection
+    answered the real call AND is the saved AI — llm.application_brain() hands back the
+    saved option with its `verified` verdict (a key_test_results record with real_call
+    AND ok, or Claude's own probe). An unverified stored key (saved before BRAIN-003)
+    does not count; Connections then says to change the key to test it. Lazy llm import
+    like readiness() does — llm imports this module."""
+    from . import llm
+    brain_id, _model, option = llm.application_brain()
+    return bool(brain_id) and bool(option and option.get("verified"))
+
+
 def compute_status():
     """Returns (status_dict, state_dict). status_dict has the 8 checklist keys, each
     a bool, computed by preferring a live check where one exists."""
     state = load_state()
     schedule_live = bool(own_launch_agent_plists())
-    # llm imports this module — importing it here (not at the top) avoids the cycle
-    # (same as readiness() below).
-    from . import llm
     status = {
         "profile_saved": profile_exists(),
         "rendered": rendered_exists(),
@@ -267,9 +306,10 @@ def compute_status():
         "db_initialized": db_exists(),
         "linkedin_confirmed": bool(state.get("linkedin_confirmed")),
         # BRAIN-001c: "some way of running applications is available" — the same rule
-        # readiness() uses (BRAIN-001b), so a key-only user counts as connected here
-        # too. The key keeps its historical name: templates and the tower read it.
-        "claude_connected": any(o["available"] for o in llm.application_options()),
+        # readiness() uses (BRAIN-001b). The key keeps its historical name: templates
+        # and the tower read it. BRAIN-003 Stage 3b, S5: verified + saved only (see
+        # application_connected() above).
+        "claude_connected": application_connected(),
         "schedule_installed": schedule_live or bool(state.get("schedule_installed")),
     }
     return status, state
@@ -318,8 +358,6 @@ def readiness():
     gates installing the schedule, so it can't also depend on the schedule already being
     installed. Returns (items, ready) where ready = all(item["ok"] for item in items)."""
     st = load_state()
-    # llm imports this module — importing it here (not at the top) avoids the cycle.
-    from . import llm
 
     profile = profile_io.load_profile()
     form = profile_io.form_from_profile(profile) if profile is not None else {}
@@ -336,12 +374,11 @@ def readiness():
     # info → CV → what a run prepares → LinkedIn last. `ready` is still "every item ok".
     items = [
         {
-            # Intelligence gate (BRAIN-001b): any AI that can currently fill in an
-            # application counts — the Claude CLI, or a stored key with pi installed
-            # (llm.application_options() decides, Connections page picks which).
+            # Intelligence gate (BRAIN-001b): the ONE saved AI counts only when it also
+            # answered the real call (BRAIN-003 Stage 3b, S5) — application_connected().
             "key": "claude_connected",
             "label": STEP_LABELS["claude_connected"],
-            "ok": any(o["available"] for o in llm.application_options()),
+            "ok": application_connected(),
             "page": STEP_LINKS["claude_connected"],
         },
         {

@@ -48,6 +48,13 @@ RUN_SCHEDULED_SH = os.path.join(ENGINE_DIR, "run_scheduled.sh")
 # sub-command (ONE real call through the run's own path) before a key is stored.
 WORKER_LIB_SH = os.path.join(ENGINE_DIR, "worker_lib.sh")
 COSTS_CSV = os.path.join(ENGINE_DIR, "output", "costs.csv")
+# BRAIN-003 Stage 3b (PORT-001): the Chrome launcher's port report. launch_chrome.sh
+# walks up from the configured port when it's taken and reports the port it actually
+# bound BOTH as the LAST stdout line `CDP_PORT=<n>` AND in this file; run_scheduled.sh
+# / apply_one.sh delete the file at the start of every run and the launcher rewrites
+# it after every launch or reuse — so an existing file always names the port
+# Chrome-Agent really runs on (state.reported_cdp_port() reads it).
+CDP_PORT_FILE = os.path.join(DATA_ROOT or ENGINE_DIR, "output", "cdp_port")
 
 # Documents page — answer bank (qa_bank.md) + CV pool, both git-ignored (personal data).
 QA_BANK_TEMPLATE = os.path.join(ENGINE_DIR, "qa_bank.template.md")

@@ -20,7 +20,7 @@ has (claude probe, launchctl, Chrome) — the whole flow is curl-testable.
 import os
 import re
 
-from . import actions, keys, llm, paths, profile_io, state
+from . import actions, keys, paths, profile_io, state
 
 # ------------------------------------------------------------------ step map
 # (key, short title, one-line purpose). Order is the wizard order; the step index
@@ -180,11 +180,12 @@ def door_rows():
         {
             "key": "ai",
             "label": "An AI assistant",
-            # BRAIN-001b: any application AI counts — Claude, or a stored key with pi
-            # installed (llm.application_options() decides, same list the Connections
-            # page picks from).
+            # BRAIN-003 Stage 3b, S5: okay only when the saved AI is the one connection
+            # that answered a real call (state.application_connected()) — a stored key
+            # that has not answered a real call does not count (Home's checklist says
+            # the same). The door no longer offers Claude-first.
             "why": "The AI reads job posts and fills in the forms. Claude, or an API key (Z.ai, OpenRouter, OpenAI).",
-            "ok": any(o["available"] for o in llm.application_options()),
+            "ok": state.application_connected(),
             "url": DOOR_AI_URL,
             "link": "claude.ai/download",
             "install": "Download Claude, install it, then sign in once inside the app.",
@@ -217,7 +218,7 @@ def door_rows():
 
 
 def ai_key_names():
-    """'Zai (GLM), Codex / OpenAI, OpenRouter' — the API-key providers, for the door's
+    """'Z.ai (GLM), OpenRouter, Codex / OpenAI' — the API-key providers, for the door's
     second AI option (comma-joined: a provider label may itself contain a slash)."""
     return ", ".join(meta["label"] for meta in keys.PROVIDERS.values())
 

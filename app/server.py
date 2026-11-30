@@ -1103,13 +1103,26 @@ def _application_model(provider):
     return (model or llm.APPLICATION_MODELS.get(provider) or "").strip()
 
 
-def _probe_reason(line):
+def _probe_candidates(provider):
+    """BRAIN-003 Stage 3b (S2): the real-call candidates for a key save, in order.
+    zai is ONE key that may live on either platform — the probe tries
+    `zai/glm-5.3-flash` (international, api.z.ai) first, then `zai-coding-cn/
+    glm-5.3-flash` (China, open.bigmodel.cn); the first that answers names its
+    platform in the flash. Every other provider probes exactly the model a run would
+    run, with no platform label."""
+    if provider == "zai":
+        return [("zai/glm-5.3-flash", "international platform"),
+                ("zai-coding-cn/glm-5.3-flash", "China platform")]
+    return [(_application_model(provider), "")]
+
+
+def _probe_reason(line, limit=200):
     """BRAIN-003: the part after `[probe] FAILED (<worker>/<model>): ` in a probe line —
     the reason the flash names. Falls back to the whole line (the app-side timeout and
-    start failures carry no such prefix); stripped, 200 chars at most, "" becomes
-    "it did not answer"."""
+    start failures carry no such prefix); stripped, `limit` chars at most (200 by
+    default, 80 in the neither-platform flash), "" becomes "it did not answer"."""
     m = re.search(r"^\[probe\] FAILED \([^)]*\): (.*)$", line or "", re.M)
-    reason = (m.group(1) if m else (line or "")).strip()[:200]
+    reason = (m.group(1) if m else (line or "")).strip()[:limit]
     return reason or "it did not answer"
 
 
@@ -1131,7 +1144,7 @@ def connections_context(action_name=None, action_result=None, change_provider=No
     # The Claude card shows CLAUDE's own state (login + CLI), not "some AI is available".
     ctx["claude_ready"] = _claude_ready()
     ctx["app_brain"] = llm.application_brain()
-    # Intelligence: provider API keys (Zai / Codex / OpenRouter) — hints only.
+    # Intelligence: provider API keys (Z.ai / OpenRouter / Codex) — hints only.
     ctx["key_providers"] = key_store.PROVIDERS
     ctx["key_hints"] = key_store.hints()
     ctx["key_tests"] = state.load_state().get("key_test_results") or {}
@@ -1157,23 +1170,48 @@ async def connections(request: Request):
 
 @app.post("/connections/application-brain")
 async def connections_application_brain(request: Request):
-    """The Applications card's Save: validates the picked AI + model, stores the choice
-    in app_state and writes the engine's WORKER/WORKER_MODEL switches (every later run
-    reads them fresh). Failure texts come from llm.set_application_brain as ValueError."""
+    """The Applications card's Save. BRAIN-003 Stage 3b (S6): the probe runs BEFORE
+    anything is saved — validate (llm.validate_application_brain), then one real call
+    through the run's own path (actions.probe_intelligence); only an answered probe
+    stores the choice (llm.set_application_brain, which writes the engine's
+    WORKER/WORKER_MODEL switches every run reads fresh) and records the verdict, so
+    the card says tested with THIS model. Nothing is saved on a failed probe.
+    Validation texts come from llm as ValueError."""
     form = await request.form()
     brain = (form.get("brain") or "").strip()
     model = (form.get("model") or "").strip()
     try:
-        option = llm.set_application_brain(brain, model)
+        option = llm.validate_application_brain(brain, model)
     except ValueError as exc:
         activity.log_event("action", name="application_brain", ok=False, brain=brain, message=str(exc)[:200])
         flash("connections", action_name="application_brain",
               action_result={"ok": False, "message": str(exc)})
         return redirect("connections", "#applications")
-    message = "Applications will be filled in by {} with {}.".format(option["label"], model)
+    worker = option["harness"]  # "claude" or "pi" — the run's own harness
+    probe = await run_in_threadpool(actions.probe_intelligence, worker, model)
+    activity.log_event("action", name="application_brain", ok=bool(probe["ok"]),
+                       brain=brain, model=model[:80], probe_rc=probe.get("rc"))
+    if not probe["ok"]:
+        flash("connections", action_name="application_brain", action_result={
+            "ok": False,
+            "message": "{}: the test call with {} failed — {}. Nothing was saved.".format(
+                option["label"], model, _probe_reason(probe.get("line"))),
+        })
+        return redirect("connections", "#applications")
+    option = llm.set_application_brain(brain, model)
+    if brain == "claude":
+        # the claude card's own timestamp format — the probe that answered WAS this call
+        state.update_state(claude_probe_checked_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
+    else:
+        # record the verdict so the card says tested with THIS model, like a key save does
+        results = state.load_state().get("key_test_results") or {}
+        results[brain] = {"ok": True, "at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                          "real_call": True, "model": model}
+        state.update_state(key_test_results=results)
+    message = "Applications will be filled in by {} with {} — tested, it answered.".format(
+        option["label"], model)
     if state.own_launch_agent_plists():
         message += " Your daily run uses it from its next start."
-    activity.log_event("action", name="application_brain", ok=True, brain=brain, model=model[:80])
     flash("connections", action_name="application_brain", action_result={"ok": True, "message": message})
     return redirect("connections", "#applications")
 
@@ -1207,19 +1245,49 @@ async def connections_claude_probe(request: Request):
         claude_probe_checked_at=now,
     )
     # BRAIN-003 (A4): a probe that answers IS the Claude decision — make Claude the AI
-    # for applications right here (the latest successful connection wins). An older
-    # choice that can't be replaced (ValueError) stays and the flash says so.
+    # for applications right here (the latest successful connection wins). BRAIN-003
+    # Stage 3b (S2): one connection at a time — Claude taking over disconnects every
+    # stored key and drops their verdicts. An older choice that can't be replaced
+    # (ValueError) stays and the flash says so.
+    disconnected = []
     result = dict(result)
     if result.get("ok"):
+        disconnected = [key_store.PROVIDERS[pid]["label"]
+                        for pid in key_store.PROVIDERS if pid in key_store.hints()]
+        key_store.disconnect_all()
+        state.update_state(key_test_results={})
         model = ((state.load_state().get("application_models") or {}).get("claude")
                  or llm.APPLICATION_MODELS["claude"]).strip()
         try:
             llm.set_application_brain("claude", model)
             result["message"] = "Claude answered — set as the AI for applications ({}).".format(model)
+            for other_label in disconnected:
+                result["message"] += " {} disconnected.".format(other_label)
         except ValueError as exc:
             result["message"] = "Claude answered — not set as the AI for applications: {}".format(exc)
-    activity.log_event("action", name="claude_probe", ok=bool(result["ok"]), message=msg[:200])
+    activity.log_event("action", name="claude_probe", ok=bool(result["ok"]), message=msg[:200],
+                       disconnected=disconnected)
     flash("connections", action_name="claude_probe", action_result=result)
+    return redirect("connections", "#claude")
+
+
+@app.post("/connections/claude/disconnect")
+async def connections_claude_disconnect(request: Request):
+    """BRAIN-003 Stage 3b (S2): forget Claude's CONNECTION — the probe verdict and, when
+    Claude was the AI for applications, the saved choice too (run_config untouched — a
+    round then stops at its step 0a, fail closed, like Disconnect on a key). The
+    Claude CLI login itself is the user's own and stays."""
+    was_brain = state.load_state().get("application_brain") == "claude"
+    updates = {"claude_connected": False, "claude_probe_message": "", "claude_probe_checked_at": ""}
+    if was_brain:
+        updates["application_brain"] = None
+        updates["application_model"] = None
+    state.update_state(**updates)
+    activity.log_event("action", name="claude_disconnect", ok=True, cleared=was_brain)
+    message = "JobApply forgot Claude. Your Claude CLI login itself stays."
+    if was_brain:
+        message += " It was the AI for applications — add a key or log in to Claude again to fill in applications."
+    flash("connections", action_name="claude_disconnect", action_result={"ok": True, "message": message})
     return redirect("connections", "#claude")
 
 
@@ -1230,81 +1298,120 @@ async def connections_claude_terminal(request: Request):
     return redirect("connections", "#claude")
 
 
-# --- Intelligence: API keys (Zai / Codex / OpenRouter) -------------------------
+# --- Intelligence: API keys (Z.ai / OpenRouter / Codex) -----------------------
 
 @app.post("/connections/keys/save")
 async def connections_keys_save(request: Request):
     """BRAIN-003: store -> cheap check (does the key authenticate?) -> the real call
     (the run's own probe, actions.probe_intelligence) -> keep and select, or roll back
     the key AND the provider's earlier verdict, saying why. A stored key only ever got
-    here by answering a real call."""
+    here by answering a real call. BRAIN-003 Stage 3b: ONE connection at a time — the
+    save disconnects every other provider, and any failure restores the whole store
+    from the snapshot taken first (the previous connection comes back). For zai the
+    real call runs per platform candidate (S2: `zai/<model>` international first, then
+    `zai-coding-cn/<model>` China); the first platform that answers names itself in
+    the flash."""
     form = await request.form()
     provider = (form.get("provider") or "").strip()
-    previous = key_store.get_entry(provider)  # for rollback if any test fails
-    had_key = previous is not None
+    label = (key_store.PROVIDERS.get(provider) or {}).get("label", provider)
+    before = key_store.snapshot()  # the WHOLE store — this save disconnects the others
+    replaced = [key_store.PROVIDERS[pid]["label"] for pid in key_store.PROVIDERS
+                if pid in before and pid != provider]
+    had_key = provider in before
     previous_test = (state.load_state().get("key_test_results") or {}).get(provider)
-    ok, payload = key_store.save_key(provider, form.get("key"))
+    ok, payload = key_store.save_key(provider, form.get("key"))  # writes ONLY the new entry
     result = {"ok": bool(ok)}
+
+    def _verdict_rollback():
+        # BRAIN-003 record rule: on failure the provider's verdict goes back to what it
+        # was before this attempt — the still-stored older key keeps its own verdict;
+        # a provider with no key before gets the failure recorded (real_call per the
+        # cheap check, model = the last candidate tried).
+        results = state.load_state().get("key_test_results") or {}
+        if had_key:
+            if previous_test is not None:
+                results[provider] = previous_test
+            else:
+                results.pop(provider, None)
+        else:
+            results[provider] = {"ok": False, "at": now,
+                                 "real_call": bool(test["ok"]),
+                                 "model": _probe_candidates(provider)[-1][0]}
+        state.update_state(key_test_results=results)
+
     if ok:
-        label = key_store.PROVIDERS[provider]["label"]
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
-        model = _application_model(provider)
         # Save = validate = persist ONLY if the provider accepts the key (Luis,
         # 2026-11-08: "if failed, why saved?") AND the real call answers (BRAIN-003:
         # the cheap GET alone no longer decides — a Coding-Plan key only answers on
-        # the coding endpoint the run itself uses). Any failure rolls the key back to
-        # whatever was stored before (possibly nothing) — the store only holds keys
-        # that passed their tests.
+        # the coding endpoint the run itself uses). Any failure restores the whole
+        # store from `before` — the store only holds keys that passed their tests.
         test = await run_in_threadpool(key_store.test_key, provider)
         probe = {"ok": False, "rc": None, "line": ""}
+        winner = None
+        reasons = []
+        model = ""
         if test["ok"]:
-            probe = await run_in_threadpool(actions.probe_intelligence, "pi", model)
+            for model, platform in _probe_candidates(provider):
+                probe = await run_in_threadpool(actions.probe_intelligence, "pi", model)
+                if probe["ok"]:
+                    winner = (model, platform)
+                    break
+                reasons.append(_probe_reason(probe.get("line"), 80))
         activity.log_event("action", name="key_test", ok=bool(test["ok"]), provider=provider,
-                           real_call=bool(test["ok"]), probe_rc=probe.get("rc"))
-        if test["ok"] and probe["ok"]:
-            results = state.load_state().get("key_test_results") or {}
-            results[provider] = {"ok": True, "at": now, "real_call": True, "model": model}
-            state.update_state(key_test_results=results)
-            message = "{} answered with {} — saved".format(label, model)
+                           real_call=bool(test["ok"]), probe_rc=probe.get("rc"), candidate=model)
+        if test["ok"] and winner:
+            # ONLY the connected provider's record — a disconnected provider's verdict
+            # goes with it.
+            state.update_state(key_test_results={provider: {"ok": True, "at": now,
+                                                            "real_call": True, "model": model}})
             # BRAIN-003: answering IS the decision — this provider becomes the AI for
             # applications. An unreplaceable older choice (ValueError) stays and the
             # flash says so.
+            if provider == "zai":
+                message = "{} answered as a Coding-Plan key ({}) with {} — saved and set as the AI for applications".format(
+                    label, winner[1], model)
+            else:
+                message = "{} answered with {} — saved and set as the AI for applications".format(label, model)
+            if replaced:
+                for other_label in replaced:
+                    message += "; {} disconnected.".format(other_label)
+            else:
+                message += "."
             try:
                 llm.set_application_brain(provider, model)
-                message += " and set as the AI for applications."
             except ValueError as exc:
-                message += ". Not set as the AI for applications: {}".format(exc)
+                message += " Not set as the AI for applications: {}".format(exc)
             result = {"ok": True, "message": message}
-        else:
-            key_store.restore_entry(provider, previous)
-            # BRAIN-003 record rule: on failure the provider's verdict goes back to what
-            # it was before this attempt — the still-stored older key keeps its own
-            # verdict; a provider with no key before gets the failure recorded.
-            results = state.load_state().get("key_test_results") or {}
-            if had_key:
-                if previous_test is not None:
-                    results[provider] = previous_test
-                else:
-                    results.pop(provider, None)
+        elif test["ok"]:
+            # BRAIN-003 Stage 3b: no candidate answered (zai: neither platform; the
+            # others: their one probe failed) — the connection this save disconnected
+            # comes back whole, and the flash names both platforms' reasons.
+            key_store.restore(before)
+            _verdict_rollback()
+            if provider == "zai":
+                message = ("{}: the key answered on neither platform — international platform: {}; "
+                           "China platform: {}. For a pay-per-token key use OpenRouter.").format(
+                               label, reasons[0] if len(reasons) > 0 else "",
+                               reasons[1] if len(reasons) > 1 else "")
             else:
-                results[provider] = {"ok": False, "at": now,
-                                     "real_call": bool(test["ok"]), "model": model or ""}
-            state.update_state(key_test_results=results)
-            if test["ok"]:
                 message = "{} accepted the key, but the test call failed — {}".format(
-                    label, _probe_reason(probe.get("line")))
-                if had_key:
-                    message += ". Your previous key is still in place."
-            else:
-                message = "{} Nothing was saved{}.".format(
-                    test["message"],
-                    "; your previous key is still in place" if previous else "")
+                    label, reasons[0] if reasons else "")
+            if before:
+                message += " Your previous connection is still in place."
+            result = {"ok": False, "message": message}
+        else:
+            key_store.restore(before)
+            _verdict_rollback()
+            message = "{} Nothing was saved{}.".format(
+                test["message"],
+                "; your previous connection is still in place" if before else "")
             result = {"ok": False, "message": message}
         # one key_save event carrying the FINAL outcome (persisted or rolled back)
         # — never the intermediate mechanical write (CM review, 2026-11-08).
         activity.log_event("action", name="key_save", ok=bool(result["ok"]), provider=provider,
                            tested=bool(test["ok"]), real_call=bool(test["ok"]),
-                           probe_rc=probe.get("rc"))
+                           probe_rc=probe.get("rc"), replaced=replaced, candidate=model)
     else:
         result["message"] = payload if isinstance(payload, str) else "Could not save that key."
         activity.log_event("action", name="key_save", ok=False, provider=provider)
@@ -1318,11 +1425,18 @@ async def connections_keys_save(request: Request):
 
 @app.post("/connections/keys/remove")
 async def connections_keys_remove(request: Request):
-    """BRAIN-003 (A9): Delete a stored key. When it was the AI for applications the
-    choice is cleared (the Applications card then shows nothing selected) — run_config
-    is NOT touched, so a round stops at its step 0a with the reason (fail closed)."""
+    """BRAIN-003 (A9): Disconnect a stored key (the route name and action_name keep
+    keys/remove; the button says Disconnect). When it was the AI for applications the
+    choice is cleared — run_config is NOT touched, so a round stops at its step 0a
+    with the reason (fail closed)."""
     form = await request.form()
     provider = (form.get("provider") or "").strip()
+    if provider not in key_store.hints():
+        activity.log_event("action", name="key_remove", ok=False, provider=provider, cleared=False)
+        flash("connections", action_name="key_remove",
+              action_result={"ok": False, "message": "Nothing was connected under that name."})
+        return redirect("connections", "#intelligence")
+    label = key_store.PROVIDERS[provider]["label"]
     key_store.remove_key(provider)
     cleared = False
     if state.load_state().get("application_brain") == provider:
@@ -1333,9 +1447,9 @@ async def connections_keys_remove(request: Request):
         results.pop(provider)
         state.update_state(key_test_results=results)
     activity.log_event("action", name="key_remove", ok=True, provider=provider, cleared=cleared)
-    message = "Key deleted."
+    message = "{} disconnected.".format(label)
     if cleared:
-        message += " It was the AI for applications — pick a new one under Applications."
+        message += " It was the AI for applications — add a key or connect Claude to fill in applications again."
     flash("connections", action_name="key_remove", action_result={"ok": True, "message": message})
     return redirect("connections", "#intelligence")
 

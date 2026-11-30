@@ -51,9 +51,18 @@ if [[ "$DIR" != "$PROD_APPLICATOR" ]]; then
   fi
 fi
 LOG_DIR="$DATA_ROOT/output"; mkdir -p "$LOG_DIR"
+# BRAIN-003 Stage 3a / PORT-001: drop any port report from an EARLIER run before this
+# run's launcher writes a fresh one — below, "the file exists" then means "written by
+# THIS run's launch_chrome.sh" (no mtime math needed). Deleting is safe: the launcher
+# reuses our own Chrome wherever it finds it in its walk, so no relaunch — and no port
+# change — can be lost by deleting the report of a run that already ended.
+rm -f "$DATA_ROOT/output/cdp_port"
 TS=$(date +%Y%m%d_%H%M%S)
 LOG="$LOG_DIR/scheduled_${TS}.log"
-PORT="${JOBAPPLY_CDP_PORT:-9222}"
+# PORT-001: the configured DevTools port; STEP 1 may report a different (walked-up) one
+# and overwrite PORT below.
+CONFIGURED_PORT="${JOBAPPLY_CDP_PORT:-9222}"
+PORT="$CONFIGURED_PORT"
 exec > >(tee "$LOG") 2>&1
 
 echo "===== scheduled run @ $(date '+%Y-%m-%d %H:%M:%S %Z') ====="
@@ -167,14 +176,34 @@ else
   echo "[0b] DB backup fresh enough ($(basename "$NEWEST_BK"))"
 fi
 
-# STEP 1 — cold-open the logged-in Chrome (the everyday first step)
+# STEP 1 — cold-open the logged-in Chrome (the everyday first step). PORT-001 (BRAIN-003
+# Stage 3a): the launcher may walk UP from the configured port when another program holds
+# it — it never drives a foreign browser. It reports the chosen port BOTH in
+# output/cdp_port (deleted above, so the file can only be THIS run's report) and as the
+# LAST stdout line `CDP_PORT=<n>`; per-conflict lines look like `CDP_PORT_IN_USE=<p>: <name>`.
 echo "[1] launch_chrome.sh"
-"$DIR/launch_chrome.sh" || {
+LC_OUT="$(bash "$DIR/launch_chrome.sh" 2>&1)"; LC_RC=$?
+printf '%s\n' "$LC_OUT"
+if (( LC_RC != 0 )); then
   echo "[1] FAILED — aborting scheduled run"
   JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply 1 "launch_chrome.sh failed" || true
   notify "apply run FAILED: launch_chrome.sh"
   exit 1
-}
+fi
+# PORT-001: the reported port (file first — it exists only when this run's launcher wrote
+# it) replaces the configured one for STEP 2, STEP 3b and the worker export below.
+REPORTED="$(cat "$DATA_ROOT/output/cdp_port" 2>/dev/null || true)"
+if [[ "$REPORTED" =~ ^[0-9]+$ ]]; then
+  PORT="$REPORTED"
+fi
+# Exactly ONE line per run saying which port the round drives and why it differs (or not)
+# from the configured one. The holder of the CONFIGURED port = the first conflict line.
+IN_USE="$(printf '%s\n' "$LC_OUT" | sed -n 's/^CDP_PORT_IN_USE=[0-9]*: //p' | head -1)"
+if [[ -n "$IN_USE" ]]; then
+  echo "[1] CDP port $PORT (configured $CONFIGURED_PORT: in use by $IN_USE)"
+else
+  echo "[1] CDP port $PORT (configured $CONFIGURED_PORT: reused)"
+fi
 
 # STEP 2 — ACTIVELY verify login: open a /feed tab over CDP and see where it lands.
 # A passive read of the first tab misfires when a stale Chrome has 0 tabs or the front tab
@@ -218,7 +247,9 @@ export JOBAPPLY_GUARD=1
 # ${JOBAPPLY_DATA:-.}/output from the worker's environment — make sure both are exported
 # for the worker invocations below (JOBAPPLY_DATA only when actually set: exporting an
 # empty default here would push "user mode" into the child scripts, e.g. bind_user.sh).
-export JOBAPPLY_CDP_PORT="${JOBAPPLY_CDP_PORT:-$PORT}"
+# PORT-001: export the REPORTED port (STEP 1), unconditionally — .mcp.json and the pi
+# guard extension (.pi/extensions/jobapply-guard.ts) expand it at worker start.
+export JOBAPPLY_CDP_PORT="$PORT"
 if [[ -n "${JOBAPPLY_DATA:-}" ]]; then export JOBAPPLY_DATA; fi
 RC=0
 SUMMARY=""

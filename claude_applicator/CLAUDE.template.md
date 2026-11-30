@@ -6,7 +6,7 @@ search LinkedIn for relevant jobs, apply via **Easy Apply** — or the company's
 in `profile.yaml`, and record every outcome in `applications.db`.
 
 The browser is driven through the **playwright** MCP server, which **attaches over CDP**
-(`--cdp-endpoint http://127.0.0.1:9222`) to a real **Chrome** window — it never spawns its own.
+(`--cdp-endpoint http://127.0.0.1:${JOBAPPLY_CDP_PORT:-9222}`) to a real **Chrome** window — it never spawns its own.
 The routine **launches that Chrome itself in preflight** via `launch_chrome.sh` (step 1); the script
 runs the dedicated `Google/Chrome-Agent` profile already logged into LinkedIn. State is read and
 written through the **sqlite** MCP server (`applications.db`, schema in `schema.sql`).
@@ -232,9 +232,9 @@ and report to the user. Do **not** run the routine again until the user confirms
    - **Run window:** check `date`; if local time is outside `RUN_WINDOW_LOCAL`, STOP (log "outside run window").
    - **Daily cap:** run the 24h count (see **Safety & pacing**). If ≥ `DAILY_APPLY_CAP`, STOP (log "daily cap reached").
    - **Browser up (CDP) — self-launch, then attach.** Check the endpoint first:
-     `curl -s http://127.0.0.1:9222/json/version`. If it is NOT reachable, **launch Chrome yourself**
-     by running `./launch_chrome.sh` (Bash) and wait for the endpoint to come up (the script reuses an
-     existing :9222, else `open`s the profile and waits ~20s). This is safe and is the whole point of
+     `curl -sf http://127.0.0.1:${JOBAPPLY_CDP_PORT:-9222}/json/version`. If it is NOT reachable, **launch Chrome yourself**
+     by running `./launch_chrome.sh` (Bash) and wait for the endpoint to come up (the script reuses the Chrome already on the configured port —
+     or, when that port is taken by another program, on the next free one — else `open`s the profile and waits ~20s). This is safe and is the whole point of
      automation: `launch_chrome.sh` uses `open`/LaunchServices, so Chrome gets Keychain access and
      stays logged in. The ONE hard rule: never let **Playwright** spawn Chrome (a Playwright-spawned
      Chrome can't reach the Keychain, lands logged-out, and has DELETED the `li_at` cookie before) — so

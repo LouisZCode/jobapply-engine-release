@@ -43,8 +43,16 @@ if [[ -z "${JOBAPPLY_CAFFEINATED:-}" ]]; then
 fi
 
 LOG_DIR="$DATA_ROOT/output"; mkdir -p "$LOG_DIR"
+# BRAIN-003 Stage 3a / PORT-001: drop any port report from an EARLIER run (a manual apply
+# may run long after a scheduled round) — below, "the file exists" then means "written by
+# THIS run's launch_chrome.sh". Safe: the launcher reuses our own Chrome wherever it
+# finds it in its walk, so no relaunch (and no port change) can be lost.
+rm -f "$DATA_ROOT/output/cdp_port"
 TS=$(date +%Y%m%d_%H%M%S)
 LOG="$LOG_DIR/manual_${TS}.log"
+# PORT-001: the configured DevTools port; STEP 1 below may report a walked-up one.
+CONFIGURED_PORT="${JOBAPPLY_CDP_PORT:-9222}"
+PORT="$CONFIGURED_PORT"
 exec > >(tee "$LOG") 2>&1
 
 echo "===== single-URL apply @ $(date '+%Y-%m-%d %H:%M:%S %Z') ====="
@@ -88,10 +96,40 @@ if [[ "$PROBE_RC" -ne 0 ]]; then
   exit 65
 fi
 
+# STEP 1 — cold-open the logged-in Chrome (BRAIN-003 Stage 3a / PORT-001): the same
+# launcher + port read as run_scheduled.sh STEP 1. The 0a probe above stays FIRST —
+# nothing opens Chrome before the round knows its brain answers. The launcher never
+# drives a foreign browser: when the configured port is held by another program it walks
+# up (at most 20 tries) and reports the chosen port in output/cdp_port (deleted above) +
+# as the LAST stdout line `CDP_PORT=<n>`; per-conflict lines: `CDP_PORT_IN_USE=<p>: <name>`.
+echo "[1] launch_chrome.sh"
+LC_OUT="$(bash "$DIR/launch_chrome.sh" 2>&1)"; LC_RC=$?
+printf '%s\n' "$LC_OUT"
+if (( LC_RC != 0 )); then
+  echo "[1] FAILED — aborting single-URL apply"
+  notify "single-URL apply stopped: launch_chrome.sh failed"
+  exit 1
+fi
+# PORT-001: the reported port replaces the configured one for the worker export below.
+REPORTED="$(cat "$DATA_ROOT/output/cdp_port" 2>/dev/null || true)"
+if [[ "$REPORTED" =~ ^[0-9]+$ ]]; then
+  PORT="$REPORTED"
+fi
+# Exactly ONE line saying which port this apply drives and why it differs (or not).
+IN_USE="$(printf '%s\n' "$LC_OUT" | sed -n 's/^CDP_PORT_IN_USE=[0-9]*: //p' | head -1)"
+if [[ -n "$IN_USE" ]]; then
+  echo "[1] CDP port $PORT (configured $CONFIGURED_PORT: in use by $IN_USE)"
+else
+  echo "[1] CDP port $PORT (configured $CONFIGURED_PORT: reused)"
+fi
+
 # Worker env — identical to run_scheduled.sh STEP 3.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 export BASH_DEFAULT_TIMEOUT_MS=300000
 export JOBAPPLY_GUARD=1
+# PORT-001: the REPORTED port (STEP 1), unconditionally — .mcp.json and the pi guard
+# extension expand ${JOBAPPLY_CDP_PORT:-9222} at worker start.
+export JOBAPPLY_CDP_PORT="$PORT"
 
 cd "$DIR" || { echo "cannot cd to $DIR — aborting"; exit 1; }
 
@@ -103,13 +141,13 @@ if [[ -n "$CONTEXT" ]]; then
   PROMPT="$PROMPT Context from $USER_FIRST_NAME (record in run log + DB notes; NOT answer-bank material): $CONTEXT"
 fi
 
-echo "[1] launching worker — trace=$(basename "$NDJSON")"
+echo "[2] launching worker — trace=$(basename "$NDJSON")"
 # BRAIN-001a: worker_lib.sh launches the selected harness and stamps
 # JOBAPPLY_WORKER/JOBAPPLY_WORKER_MODEL; rc=64 = launch refused (unknown WORKER / pi
 # without WORKER_MODEL) — the reason is on stderr, which the tee above puts in this log.
 invoke_worker "$PROMPT" 100 </dev/null >"$NDJSON"
 RC=$?
-echo "[1] worker exited rc=$RC"
+echo "[2] worker exited rc=$RC"
 
 SUMMARY="(no final summary in trace)"
 if [[ -s "$NDJSON" ]]; then
@@ -127,14 +165,14 @@ for line in open(sys.argv[1]):
     except Exception: continue
     if d.get("type")=="result": res=d
 print((res or {}).get("total_cost_usd") or "?")' "$NDJSON")
-  echo "[2] cost_usd=$COST"
+  echo "[3] cost_usd=$COST"
 fi
-echo "[2] result: $SUMMARY"
+echo "[3] result: $SUMMARY"
 
 # Completion + orphan checks (same idea as run_scheduled.sh STEP 3b, one job's worth).
 if [[ -f "$RUN_LOG" ]]; then
   if ! grep -q "SINGLE URL COMPLETE" "$RUN_LOG"; then
-    echo "[3] WARNING: no 'SINGLE URL COMPLETE' marker — worker was likely cut off; check $RUN_LOG"
+    echo "[4] WARNING: no 'SINGLE URL COMPLETE' marker — worker was likely cut off; check $RUN_LOG"
     notify "single-URL apply may be incomplete — check the run log"
   fi
   # grep -c prints the count (0 included) even when nothing matches — no || fallback,
@@ -142,11 +180,11 @@ if [[ -f "$RUN_LOG" ]]; then
   ORPHANS=$(grep -c "^APPLY START" "$RUN_LOG" 2>/dev/null); ORPHANS=${ORPHANS:-0}
   ENDS=$(grep -c "^APPLY END" "$RUN_LOG" 2>/dev/null); ENDS=${ENDS:-0}
   if (( ORPHANS > ENDS )); then
-    echo "[3] ORPHAN APPLY: an APPLY START has no END — a half-filled form may sit in a browser tab"
+    echo "[4] ORPHAN APPLY: an APPLY START has no END — a half-filled form may sit in a browser tab"
     notify "single-URL apply left an unfinished form — review the browser"
   fi
 else
-  echo "[3] WARNING: worker wrote no run log ($RUN_LOG missing) — check the trace"
+  echo "[4] WARNING: worker wrote no run log ($RUN_LOG missing) — check the trace"
 fi
 
 ./db_report.sh >/dev/null 2>&1 || true
