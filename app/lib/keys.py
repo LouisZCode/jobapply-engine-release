@@ -56,6 +56,18 @@ PROVIDERS = {
         "base_url": None,
         "blurb": "Add your OpenAI key — for Codex/OpenAI models.",
     },
+    # ONEAI-001 step 2: Claude by API key — pi runs the Anthropic provider with this
+    # key as ANTHROPIC_API_KEY (worker_lib.sh's mapping; the deciding check is still
+    # the real probe `actions.probe_intelligence("pi", "anthropic/<model>")`). The
+    # provider id is "anthropic" — the page's Claude card posts this id when the
+    # user picks the API-key way to connect.
+    "anthropic": {
+        "label": "Claude (API key)",
+        "env": "ANTHROPIC_API_KEY",
+        "base_env": None,
+        "base_url": None,
+        "blurb": "Your Anthropic API key — runs Claude models through pi.",
+    },
 }
 
 # MULTI-001: under a per-user data root the key store lives at $DATA_ROOT/app/keys.json
@@ -113,6 +125,10 @@ _CHECK_URLS = {
     ],
     "codex": "https://api.openai.com/v1/models",
     "openrouter": "https://openrouter.ai/api/v1/key",
+    # Anthropic's own API — NOT OpenAI-compatible: it authenticates with
+    # `x-api-key` + an `anthropic-version` header instead of a Bearer token
+    # (special-cased in test_key below).
+    "anthropic": "https://api.anthropic.com/v1/models",
 }
 
 
@@ -141,7 +157,10 @@ def test_key(provider, timeout=15):
     unauthorized = None  # the first 401/403 — the clear "rejected" wording wins
     last_error = None    # the last non-200 failure, for the unreachable wording
     for url in urls:
-        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+        headers = {"Authorization": "Bearer " + key}
+        if provider == "anthropic":
+            headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = resp.read(8192)

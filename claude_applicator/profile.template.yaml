@@ -254,6 +254,15 @@ job_search:
   # `resume` is the CV file (relative to claude_applicator/) uploaded for jobs this query
   # surfaces, UNLESS job_search.cv_by_title below matches the job's title first.
   # ORDER MATTERS: queries run in list order, each one fully exhausted before the next starts.
+  # Each entry may also carry three optional flags (PORT-001):
+  #   enabled: false  -> the scheduled round SKIPS this search entirely (default true). Query
+  #                       numbers are stable list positions: a disabled entry keeps its number,
+  #                       so later queries keep theirs too (query #4 stays #4 even when #2 is
+  #                       switched off).
+  #   max_pages: 3    -> cap this search at 3 results pages per round (default: unlimited).
+  #   lang: en        -> the language this search targets (default en). With "Job languages"
+  #                       below set, a query whose lang is not on the list never runs —
+  #                       e.g. lang: de with Job languages [en] is skipped.
   # EXAMPLES BELOW — replace with your own queries; delete or add entries freely (2-6 is typical).
   search_queries:
     - query: "AI engineer"                                    # EXAMPLE — replace
@@ -303,6 +312,18 @@ job_search:
     # Example if you want to target only mid-level IC roles:
     # exclude_title_keywords: [senior, sr, lead, principal, staff, head, director, vp, manager,
     #                          intern, internship, junior, graduate]
+
+  # Job languages (LANG-001) — the languages of the job POSTS you want, as ISO 639-1 codes.
+  # Empty/unset = no language filter (every post is evaluated as today). When set, the agent
+  # skips posts not written in one of these languages, jobs that REQUIRE a language outside
+  # the list ("fluent German" in an English post with [en] → skip), and search queries whose
+  # `lang:` tag is not on the list (queries without `lang:` count as English). A language that
+  # is only "a plus / nice to have / von Vorteil / wünschenswert / deseable / valorable" does
+  # NOT count as required — "German is a plus" in an English post with [en] passes.
+  # Examples: [en] English-only · [de, en] German or English posts · [es] Spanish-only.
+  posting_languages: []
+    # Example:
+    # posting_languages: [en]
 
 # ------------------------------------------------------------------------------
 # MAIL_LABEL — optional. Display name of the Gmail label the mail agent files

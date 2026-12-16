@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+{# app/templates/cv/house.html — the CV printout, THE one house style.
+   CV-001 Phase A ported the cv-builder skill template verbatim; CV-002 (a)
+   (owner pick Proposal-1, 2026-12-13) reworked it on research rules for
+   recruiters (6-second scan: name, current title/company, dates) and ATS/AI
+   filters: ONE column, standard section headings with a thin rule (letter-spacing
+   kept at 0.06em — wider tracking makes pdftotext split the long headings into
+   letters, an ATS hazard), body
+   content in ink with the single accent #1F4E79 reserved for structure
+   (name, headline, headings, rules, the small bullet marks), REAL bullet
+   lists — the mark is generated text ("•"), so copy-paste/pdftotext keeps it
+   and each bullet extracts as one item in reading order — hanging indents
+   (wrapped lines align with the text, not the mark), consistent rhythm
+   (tight entries, generous section gaps; more space above a heading than
+   below), page-break-inside: avoid on entries, break-after: avoid on
+   headings. A4, 2-page target for a full CV. No tables, no columns, no
+   icons, no skill bars. Company first on the experience line (owner:
+   "we also have Microsoft, Honeywell"). A "Name — rest" highlight renders
+   the name bold (the split happens in lib/cv_render._view; the template
+   only prints prepared fields — user text is always escaped, never |safe).
+   Standalone print document — does NOT extend layout.html. Sections in
+   order: header (name · headline · contact line), PROFILE, EXPERIENCE,
+   SELECTED PROJECTS, SKILLS, EDUCATION & CERTIFICATIONS, LANGUAGES; empty
+   sections are hidden. Rendered by lib/cv_render.render_html(). With
+   preview=True (the editor's live view) every empty field shows a grey .ph
+   placeholder — placeholder markup and the .ph rule are emitted ONLY in
+   preview mode, so the print (preview=False) never shows one. #}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ cv.title_line }}</title>
+<style>
+  @page { size: A4; margin: 13mm 15mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 10pt; line-height: 1.35; color: #1c1c1c;
+    -webkit-font-smoothing: antialiased;
+  }
+  .name  { font-size: 21pt; font-weight: 700; letter-spacing: 0.04em; color: #1F4E79; margin: 0; }
+  .title { font-size: 11pt; font-weight: 600; color: #1F4E79; margin: 2pt 0 0 0; letter-spacing: 0.01em; }
+  .contact { font-size: 8.7pt; color: #555; margin: 4pt 0 0 0; }
+  h2 {
+    font-size: 9.5pt; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    color: #1F4E79; border-bottom: 0.7pt solid #A9BDD0; padding-bottom: 2.5pt;
+    margin: 13pt 0 6pt 0; break-after: avoid; page-break-after: avoid;
+  }
+  p { margin: 0; }
+  p, li { orphans: 2; widows: 2; }
+  .lead { margin: 0; text-align: justify; }
+  /* owner 2026-12-13: one empty line between jobs (7pt -> 12pt); projects 9pt (their blue title line already separates them; keeps a full CV on 2 pages) */
+  .entry { margin: 12pt 0 0 0; break-inside: avoid; page-break-inside: avoid; }
+  h2 + .entry, h2 + .proj { margin-top: 2pt; }
+  .headrow { display: flex; justify-content: space-between; align-items: baseline; gap: 8pt; margin: 0 0 1pt 0; }
+  .lhs { font-weight: 400; }
+  .lhs b { font-weight: 700; color: #1F4E79; }   /* owner 2026-12-13: company names in the accent blue */
+  .rhs { color: #595959; white-space: nowrap; font-size: 9.2pt; }
+  ul { margin: 2.5pt 0 0 0; padding: 0; list-style: none; }
+  li { margin: 1.6pt 0; position: relative; padding-left: 12pt; }
+  li::before {
+    content: "•"; position: absolute; left: 2pt;
+    color: #1F4E79; font-size: 8pt; line-height: 1.7;
+  }
+  .proj { margin: 9pt 0 0 0; break-inside: avoid; page-break-inside: avoid; }
+  .p-title { margin: 0; }
+  .p-title b { font-weight: 700; color: #1F4E79; }
+  .p-title .p-sub { color: #555; font-weight: 400; }
+  .stack p { margin: 2.5pt 0 0 0; }
+  .stack .lbl { font-weight: 700; color: #1F4E79; }
+  a { color: inherit; text-decoration: none; }
+{% if preview %}  .ph { color: #a0a0a0; }
+{% endif %}  /* Preview only (screen; the PDF uses print): the page shows as an A4 sheet on a
+     grey desk; the editor scales the whole sheet to fit its column. */
+  @media screen {
+    html { background: #e6e6e6; padding: 16px 0; }
+    body { width: 210mm; min-height: 297mm; margin: 0 auto; padding: 13mm 15mm;
+           background: #ffffff; box-shadow: 0 1px 4px rgba(0,0,0,0.18); }
+  }
+</style>
+</head>
+<body>
+
+{% if cv.name %}<div class="name">{{ cv.name|upper }}</div>{% elif preview %}<div class="name ph">YOUR NAME</div>{% endif %}
+{% if cv.label %}<div class="title">{{ cv.label }}</div>{% endif %}
+{% if cv.contact_bits %}<div class="contact">{{ cv.contact_bits|join("  ·  ") }}</div>{% endif %}
+
+{% if cv.summary %}
+  <h2>Profile</h2>
+  <p class="lead">{{ cv.summary }}</p>
+{% endif %}
+
+{% if cv.work %}
+  <h2>Experience</h2>
+  {% for job in cv.work %}
+  <div class="entry">
+    <div class="headrow">
+      <span class="lhs">{%- if job.bold %}<b>{{ job.bold }}</b>{% endif %}{% if job.rest %}{% if job.bold %} &middot; {% endif %}{{ job.rest }}{% endif %}</span>
+      <span class="rhs">{{ job.right }}</span>
+    </div>
+    {% if job.highlights %}
+    <ul>
+      {% for bullet in job.highlights %}<li>{% if bullet.lead %}<b>{{ bullet.lead }}</b> &mdash; {% endif %}{{ bullet.rest }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endfor %}
+{% endif %}
+
+{% if cv.projects %}
+  <h2>Selected Projects</h2>
+  {% for project in cv.projects %}
+  <div class="proj">
+    <p class="p-title">{% if project.name %}<b>{{ project.name }}</b>{% endif %}
+      {%- if project.sub %}{% if project.name %} <span class="p-sub">&middot; {{ project.sub }}</span>{% else %}<span class="p-sub">{{ project.sub }}</span>{% endif %}{% endif %}</p>
+    {% if project.highlights %}
+    <ul>
+      {% for bullet in project.highlights %}<li>{% if bullet.lead %}<b>{{ bullet.lead }}</b> &mdash; {% endif %}{{ bullet.rest }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endfor %}
+{% endif %}
+
+{% if cv.skills %}
+  <h2>Skills</h2>
+  <div class="stack">
+    {% for skill in cv.skills %}
+    <p>{% if skill.name %}<span class="lbl">{{ skill.name }}:</span> {% endif %}{{ skill.keywords }}</p>
+    {% endfor %}
+  </div>
+{% endif %}
+
+{% if cv.education or cv.certificates %}
+  <h2>Education &amp; Certifications</h2>
+  <ul>
+    {% for e in cv.education %}
+    <li>{% if e.bold %}<b>{{ e.bold }}</b>{% endif %}{% if e.rest %}{% if e.bold %} &middot; {% endif %}{{ e.rest }}{% endif %}</li>
+    {% endfor %}
+    {% for cert in cv.certificates %}
+    <li>{% if cert.bold %}<b>{{ cert.bold }}</b>{% endif %}{% if cert.rest %}{% if cert.bold %} &middot; {% endif %}{{ cert.rest }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+{% endif %}
+
+{% if cv.languages %}
+  <h2>Languages</h2>
+  <p>{% for lang in cv.languages %}{{ lang.language }}{% if lang.fluency %} ({{ lang.fluency }}){% endif %}{% if not loop.last %}  ·  {% endif %}{% endfor %}</p>
+{% endif %}
+
+</body>
+</html>

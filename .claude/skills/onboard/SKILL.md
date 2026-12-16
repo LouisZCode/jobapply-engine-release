@@ -388,7 +388,8 @@ Once it finishes, review the result together with the user:
   have passed the relevance gate, a company that should be blocklisted
   (`job_search.company_blocklist` in `profile.yaml`). Fix `profile.yaml` and re-render
   (`python3 setup/render_templates.py`) as needed, then it's fine to run another small test
-  round to confirm the fix.
+  round to confirm the fix. Since 2026-12-10 the app's Profile page edits the blocklist and
+  the title words directly ("Don't apply to" card) and re-renders on save.
 
 **Explain graduation plainly, and leave the decision to the user:** the pipeline stays in
 `MODE: prepare` — reviewing and hand-submitting every application — for as long as they want.

@@ -1,42 +1,26 @@
 {% extends "layout.html" %}
-{% block title %}Dashboard — Job Apply{% endblock %}
+{% import "_page_tabs.html" as page_tabs %}
+{% block title %}Application Dashboard — Job Apply{% endblock %}
+{% block main_class %} content-broad{% endblock %}
 {% block content %}
-<h1>Dashboard</h1>
+<h1>Application Dashboard</h1>
+{{ page_tabs.row([
+  {"key": "applications", "label": "Applications", "href": url_for('dashboard_page')},
+  {"key": "dont_apply", "label": "Don't apply to", "href": url_for('dont_apply_page')},
+  {"key": "feedback", "label": "Feedback", "href": url_for('feedback_page')},
+], subtab) }}
 
-<h2 style="margin-top:0;">AI usage</h2>
-<div class="grid-3">
-  <div class="card">
-    <p class="stat">{{ fmt_tokens(usage.today.total) }}</p>
-    <p class="stat-sub">tokens today · {{ usage.today.runs }} run{{ '' if usage.today.runs == 1 else 's' }}</p>
-  </div>
-  <div class="card">
-    <p class="stat">{{ fmt_tokens(usage.all.total) }}</p>
-    <p class="stat-sub">tokens all time · {{ usage.all.runs }} run{{ '' if usage.all.runs == 1 else 's' }}</p>
-  </div>
-  <div class="card">
-    <p class="stat">${{ '%.2f' % usage.all.cost_usd }}</p>
-    <p class="stat-sub">API-equivalent, all time<span class="info" tabindex="0">ⓘ<span class="tip">Your runs are covered by your AI subscription — this is what the same tokens would cost on the API, a comparison number, not a bill.</span></span></p>
-  </div>
-</div>
-{% if usage.all.runs %}
-  <p class="note" style="margin:-6px 0 18px;">
-    All time: {{ fmt_tokens(usage.all.input) }} in · {{ fmt_tokens(usage.all.output) }} out ·
-    {{ fmt_tokens(usage.all.cache_read) }} cache read · {{ fmt_tokens(usage.all.cache_create) }} cache written.
-    Counted from every run's own record — tool calls, sub-agents, the daily applies, the mail agent, and the jobs started from this app.
-    {% if usage.last %}Last run: {{ usage.last.name }} ({{ fmt_tokens(usage.last.input + usage.last.output + usage.last.cache_read + usage.last.cache_create) }} tokens).{% endif %}
-  </p>
-{% else %}
-  <p class="note" style="margin:-6px 0 18px;">No AI runs recorded on this Mac yet.</p>
-{% endif %}
-
-<h2>Applications</h2>
 {% if not db_exists %}
   <div class="card">
     <p style="margin:0;">No applications database yet — it's created the first time the app starts.</p>
   </div>
 {% else %}
   {% if db_error %}
-    <div class="banner bad">Could not read the applications database: {{ db_error }}</div>
+    {# ERRORS-001: one plain sentence; the raw database error only under Details. #}
+    <div class="banner bad">
+      <span class="banner-line">{{ db_error.message }}</span>
+      {% if db_error.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ db_error.details }}</pre></details>{% endif %}
+    </div>
   {% endif %}
 
   <div class="grid-3">
@@ -54,12 +38,62 @@
     </div>
   </div>
 
-  {% if costs_total is not none %}
-    <p class="note" style="margin:-6px 0 18px;">Engine cost ledger (output/costs.csv): ${{ '%.2f' % costs_total }} API-equivalent across the daily rounds.</p>
+  {% if not db_error %}
+  {# PAGES-001 step 5: the filters. One GET form — the URL carries the filters, so
+     back / refresh / a bookmark keep them. Every control submits on change (the
+     small inline script below); the quiet Apply button stays for no-JS / keyboard.
+     "Status" is the later result (Waiting = no result yet), "Mode" is what the
+     run did: Prepared = ready for you to send, Submitted = sent. #}
+  <form id="dash-filters" class="dash-filters" method="get" action="/dashboard">
+    <div class="dash-filter">
+      <label for="dash-date">Date</label>
+      <select id="dash-date" name="date">
+        <option value="any" {{ 'selected' if filters.date == 'any' }}>Any time</option>
+        <option value="today" {{ 'selected' if filters.date == 'today' }}>Today</option>
+        <option value="7d" {{ 'selected' if filters.date == '7d' }}>Last 7 days</option>
+        <option value="30d" {{ 'selected' if filters.date == '30d' }}>Last 30 days</option>
+      </select>
+    </div>
+    <div class="dash-filter">
+      <label for="dash-status">Status</label>
+      <select id="dash-status" name="status">
+        <option value="any" {{ 'selected' if filters.status == 'any' }}>Any</option>
+        <option value="waiting" {{ 'selected' if filters.status == 'waiting' }}>Waiting</option>
+        {% for outcome in outcomes %}
+        <option value="{{ outcome.value }}" {{ 'selected' if filters.status == outcome.value }}>{{ outcome.word }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="dash-filter dash-filter-company">
+      <label for="dash-company">Company</label>
+      <input type="text" id="dash-company" name="company" value="{{ filters.company }}" placeholder="e.g. Acme" autocomplete="off">
+    </div>
+    <div class="dash-filter">
+      <label for="dash-mode">Mode</label>
+      <select id="dash-mode" name="mode">
+        <option value="any" {{ 'selected' if filters.mode == 'any' }}>Any</option>
+        <option value="prepared" {{ 'selected' if filters.mode == 'prepared' }}>Prepared</option>
+        <option value="submitted" {{ 'selected' if filters.mode == 'submitted' }}>Submitted</option>
+      </select>
+    </div>
+    <div class="dash-filter-actions">
+      <button type="submit" class="btn small ghost">Apply</button>
+      {% if filters_active %}<a class="dash-clear" href="/dashboard">Clear filters</a>{% endif %}
+    </div>
+  </form>
+
+  {% if stats.total %}
+  <p class="dash-count">
+    {%- if filters_active or count_shown != stats.total -%}
+      Showing {{ count_shown }} of {{ stats.total }} application{{ '' if stats.total == 1 else 's' }}
+    {%- else -%}
+      Showing {{ count_shown }} application{{ '' if count_shown == 1 else 's' }}
+    {%- endif -%}
+  </p>
   {% endif %}
 
   {% if rows %}
-    <div class="card" style="overflow-x:auto; padding:0;">
+    <div class="card table-card">
       <table class="data-table data-table--fit">
         <colgroup>
           <col style="width:12%"><col style="width:10%"><col style="width:14%"><col style="width:9%">
@@ -93,10 +127,28 @@
         </tbody>
       </table>
     </div>
+    {% if show_more_href %}
+    <p class="dash-more"><a href="{{ show_more_href }}">Show 50 more</a></p>
+    {% endif %}
+  {% elif filters_active %}
+    <div class="card">
+      <p class="note" style="margin:0;">No applications match these filters. <a href="/dashboard">Clear filters</a></p>
+    </div>
   {% else %}
     <div class="card">
       <p class="note" style="margin:0;">No applications yet.</p>
     </div>
   {% endif %}
+  {% endif %}
 {% endif %}
+
+<script>
+  // The filters are one GET form: every control submits it on change, so the URL
+  // always carries the filters. Without JavaScript the quiet Apply button (or
+  // Enter in the company field) does the same. No libraries.
+  (function () {
+    var form = document.getElementById("dash-filters");
+    if (form) form.addEventListener("change", function () { form.submit(); });
+  })();
+</script>
 {% endblock %}

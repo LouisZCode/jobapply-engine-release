@@ -15,6 +15,9 @@ wheels/
 .env.*
 profile.yaml
 data/
+# bind_user.sh's per-user link (a symlink is not matched by `data/`); it was committed by
+# accident once (1c1896e) and would have shipped an absolute path into every install.
+claude_applicator/data
 .claude/skills/cv-builder/answer_bank.md
 # Long-form grounding doc for the writer tool (QA-001/WRITE-001) — personal stories & facts
 qa_bank.md

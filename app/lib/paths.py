@@ -74,11 +74,36 @@ GENERATED_DIR = os.path.join(SETUP_DIR, "generated")
 
 APP_STATE_FILE = os.path.join(APP_DIR, "app_state.json")
 JOBS_DIR = os.path.join(APP_DIR, "jobs")
-ACTIVITY_FILE = os.path.join(APP_DIR, "activity.ndjson")
+
+# LOG-001 (2026-12-11): the app usage log is DAILY files <data root>/logs/app-YYYY-MM-DD.ndjson
+# (appended by app/lib/activity.py, which also gzips files older than 7 days into
+# logs/archive/). Legacy layout (no JOBAPPLY_DATA) keeps the old repo shadow of the
+# data root: <app>/logs/. Nothing is written in login mode.
+APP_LOG_DIR = os.path.join(DATA_ROOT or APP_DIR, "logs")
+APP_LOG_ARCHIVE_DIR = os.path.join(APP_LOG_DIR, "archive")
 
 # "Fill my profile from my CV" job (see app/lib/jobs.py's cv_extract kind) — its one
 # output file, overwritten on every run and deleted once harvested into app_state.json.
 CV_EXTRACT_OUTPUT_YAML = os.path.join(JOBS_DIR, "cv_extract_output.yaml")
+
+# CV-001 Phase B: the cv_import job's one output file — the AI's CV data for an
+# UPLOADED PDF, validated + written by the worker thread and consumed (sidecar +
+# draft) by server.py's harvest, which deletes it. Same overwrite/delete-each-run
+# discipline as cv_extract's file above.
+CV_IMPORT_OUTPUT_JSON = os.path.join(JOBS_DIR, "cv_import_output.json")
+
+# CV-001 Phase C: the cv_change job's one output file — the AI's FULL updated CV
+# ({"cv": ..., "note": ...}), validated + written by the worker thread and
+# consumed (draft suggestion) by server.py's harvest, which deletes it. Same
+# overwrite/delete-each-run discipline as the two files above.
+CV_CHANGE_OUTPUT_JSON = os.path.join(JOBS_DIR, "cv_change_output.json")
+
+# CVSYNC-001: the cv_sync job's raw reply (validated proposals from the AI)
+# and the review the harvest stores for the accept/skip page — same
+# overwrite/delete-each-run discipline as the files above; the review file is
+# consumed (deleted) by Apply/Discard, a new sync replaces both.
+CV_SYNC_OUTPUT_JSON = os.path.join(JOBS_DIR, "cv_sync_output.json")
+CV_SYNC_PROPOSALS_JSON = os.path.join(JOBS_DIR, "cv_sync_proposals.json")
 
 # MULTI-001: when JOBAPPLY_DATA is set (absolute path), per-user data lives under it.
 # Templates (profile.template.yaml, qa_bank.template.md), scripts and SKILL_DIR stay at
@@ -94,9 +119,14 @@ if DATA_ROOT:
     CV_DATA_DIR = os.path.join(DATA_ROOT, "data")
     APP_STATE_FILE = os.path.join(DATA_ROOT, "app", "app_state.json")
     JOBS_DIR = os.path.join(DATA_ROOT, "app", "jobs")
-    ACTIVITY_FILE = os.path.join(DATA_ROOT, "app", "activity.ndjson")
+    # APP_LOG_DIR / APP_LOG_ARCHIVE_DIR are derived once above from DATA_ROOT — the
+    # daily log files were born per-user, there is no legacy path to shadow here.
     # Re-derived from the relocated JOBS_DIR (was already JOBS_DIR-relative above).
     CV_EXTRACT_OUTPUT_YAML = os.path.join(JOBS_DIR, "cv_extract_output.yaml")
+    CV_IMPORT_OUTPUT_JSON = os.path.join(JOBS_DIR, "cv_import_output.json")
+    CV_CHANGE_OUTPUT_JSON = os.path.join(JOBS_DIR, "cv_change_output.json")
+    CV_SYNC_OUTPUT_JSON = os.path.join(JOBS_DIR, "cv_sync_output.json")
+    CV_SYNC_PROPOSALS_JSON = os.path.join(JOBS_DIR, "cv_sync_proposals.json")
     # MULTI-002b: the cv-builder skill's two personal files follow the shadow rule like
     # every other engine doc (render_templates.py writes SKILL.md to shadow(); the
     # answer bank is per-user personal data). The repo skill dir keeps the tracked
@@ -108,6 +138,25 @@ if DATA_ROOT:
     SKILL_MD = os.path.join(SKILL_DIR, "SKILL.md")
 
 LAUNCH_AGENTS_DIR = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
+
+
+def app_log_file(day=None):
+    """LOG-001: one day's app usage log file (today when no day is given)."""
+    if not day:
+        import time
+        day = time.strftime("%Y-%m-%d")
+    return os.path.join(APP_LOG_DIR, "app-{}.ndjson".format(day))
+
+
+def __getattr__(name):
+    """PEP 562 shim (LOG-001): paths.ACTIVITY_FILE keeps working for existing
+    readers (app/lib/activity.py, tests) but now always resolves to TODAY's daily
+    app-log file. The old single ever-growing file no longer exists; a legacy
+    install's old app/activity.ndjson is migrated by users.py as before and stays
+    where it is as historical data."""
+    if name == "ACTIVITY_FILE":
+        return app_log_file()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 # Chrome can be installed system-wide or per-user; both count as "installed".
 CHROME_APP_CANDIDATES = (

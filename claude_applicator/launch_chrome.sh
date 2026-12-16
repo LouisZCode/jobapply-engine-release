@@ -23,6 +23,9 @@ CDP_PORT_FILE="$DATA_ROOT/output/cdp_port"
 mkdir -p "$DATA_ROOT/output"
 URL="https://www.linkedin.com/feed/"
 
+# PORT-002: 9223 is the owner's Pi Brave DevTools port (pi sessions' Playwright attaches there) — never launch on it.
+RESERVED_PORTS=" 9223 "
+
 # DevTools answer check. `-f` matters: plain `curl -s` treats a 404 from a foreign HTTP
 # server as "Chrome up". `--max-time 2` matters: a non-HTTP listener would hang the old
 # check forever.
@@ -58,8 +61,18 @@ for _ in $(seq 1 20); do
     echo "CDP_PORT_IN_USE=${P}: ${NAME}"
     echo "port ${P} is taken by '${NAME}' (no DevTools answer) — trying the next port"
   else
-    CDP_PORT="$P"
-    break
+    # PORT-002: a free but reserved port is skipped (our Chrome REUSED there stays fine,
+    # the branch above); a reserved port still counts as one of the 20 tries.
+    case "$RESERVED_PORTS" in
+      *" $P "*)
+        echo "CDP_PORT_RESERVED=${P}"
+        echo "port ${P} is reserved (PORT-002) — trying the next port"
+        ;;
+      *)
+        CDP_PORT="$P"
+        break
+        ;;
+    esac
   fi
   P=$(( P + 1 ))
 done
@@ -81,9 +94,20 @@ if (( ! REUSED )); then
     fi
   fi
   echo "launching Chrome (profile: ${PROFILE}, port: ${CDP_PORT}) ..."
+  # BROWSER-002 (2026-12-12, TL-016): Chrome's own background flags — the same three
+  # Playwright adds when IT launches Chrome. Without them Chrome backgrounded/occluded
+  # pages stop receiving animation frames, and the browser tool's click ('stable' check)
+  # then times out whenever another window of THIS Chrome lies over the page. Measured
+  # fix for that case in TL-016; a hidden CURRENT TAB is covered by the template's
+  # tabs-to-front rule + the wrappers' probe-tab close. NOTE: a REUSED Chrome keeps
+  # whatever flags it was first launched with — an old Chrome without them still needs
+  # the bring-to-front rule; quit it once to pick these up.
   open -na "Google Chrome" --args \
     --user-data-dir="$PROFILE" \
     --remote-debugging-port="${CDP_PORT}" \
+    --disable-backgrounding-occluded-windows \
+    --disable-renderer-backgrounding \
+    --disable-background-timer-throttling \
     "$URL"
 fi
 

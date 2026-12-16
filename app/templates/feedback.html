@@ -1,7 +1,13 @@
 {% extends "layout.html" %}
-{% block title %}Feedback — Job Apply{% endblock %}
+{% import "_page_tabs.html" as page_tabs %}
+{% block title %}Application Dashboard — Job Apply{% endblock %}
 {% block content %}
-<h1>Feedback</h1>
+<h1>Application Dashboard</h1>
+{{ page_tabs.row([
+  {"key": "applications", "label": "Applications", "href": url_for('dashboard_page')},
+  {"key": "dont_apply", "label": "Don't apply to", "href": url_for('dont_apply_page')},
+  {"key": "feedback", "label": "Feedback", "href": url_for('feedback_page')},
+], subtab) }}
 
 <div class="card">
   <span class="wip">Working on this</span>

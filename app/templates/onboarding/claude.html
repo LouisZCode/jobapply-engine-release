@@ -26,10 +26,16 @@ daily runs typically use a few dollars' worth of usage.</p>
           <button type="submit" class="btn small secondary">I've signed in — check now</button>
         </form>
       {% endif %}
-      {% if probe_message %}
-      <p class="note" style="margin:8px 0 0;"><code>{{ probe_message[:200] }}</code><br>
-      <span class="muted">checked {{ probe_at }}</span></p>
+      {% if probe_friendly %}
+      {# ERRORS-001: the probe's raw CLI answer is engine text — the page shows ONE
+         plain sentence and keeps the raw answer ONLY in the closed Details block
+         (scrubbed + capped by lib/friendly.py at render time in server.py). #}
+      <div class="banner bad" style="margin:8px 0 0;">
+        <span class="banner-line">{{ probe_friendly.message }}</span>
+        {% if probe_friendly.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ probe_friendly.details }}</pre></details>{% endif %}
+      </div>
       {% endif %}
+      {% if probe_at %}<p class="note muted" style="margin:8px 0 0;">checked {{ probe_at }}</p>{% endif %}
     </div>
   </div>
 </div>

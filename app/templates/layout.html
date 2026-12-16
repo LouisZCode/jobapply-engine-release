@@ -20,45 +20,44 @@
 <body>
 <div class="shell">
   <nav class="sidenav">
-    <div class="brand"><span class="brand-mark">JA</span>Job Apply</div>
+    <div class="brand"><span class="brand-mark">JA</span><span class="nav-label">Job Apply</span></div>
+    {# NAV-001 (owner decision, 2026-12-10): ONE list, five equal items. The regrouped
+       pages (/documents under Profile; /dashboard, /dashboard/dont-apply and /feedback
+       under Application Dashboard) highlight their group here and switch between
+       themselves with the .page-tabs row under the page's own <h1>.
+       RESP-001: every label sits in a .nav-label span — at ≤1100px the sidebar
+       collapses to an icon rail and the labels hide (the title + aria-label keep
+       the name; the status dots and the active tint stay visible). #}
     <ul>
       <li>
-        <a href="{{ url_for('home') }}" class="{{ 'active' if active == 'home' else '' }}">
+        <a href="{{ url_for('home') }}" title="Home" aria-label="Home" class="{{ 'active' if active == 'home' else '' }}">
           <span class="dot {{ 'on' if steps_done == steps_total else 'off' }}"></span>
-          Home
+          <span class="nav-label">Home</span>
         </a>
       </li>
       <li>
-        <a href="{{ url_for('profile_page') }}" class="{{ 'active' if active == 'profile' else '' }}">
-          <span class="dot {{ 'on' if status.profile_saved and status.rendered else 'off' }}"></span>
-          Profile
+        <a href="{{ url_for('profile_page') }}" title="Profile" aria-label="Profile" class="{{ 'active' if active == 'profile' else '' }}">
+          <span class="dot {{ 'on' if status.profile_saved and status.rendered and status.answer_bank_created and status.cv_in_place else 'off' }}"></span>
+          <span class="nav-label">Profile</span>
         </a>
       </li>
       <li>
-        <a href="{{ url_for('documents_page') }}" class="{{ 'active' if active == 'documents' else '' }}">
-          <span class="dot {{ 'on' if status.answer_bank_created and status.cv_in_place else 'off' }}"></span>
-          Background
-        </a>
-      </li>
-      <li>
-        <a href="{{ url_for('connections') }}" class="{{ 'active' if active == 'connections' else '' }}">
+        <a href="{{ url_for('connections') }}" title="Connections" aria-label="Connections" class="{{ 'active' if active == 'connections' else '' }}">
           <span class="dot {{ 'on' if status.linkedin_confirmed and status.claude_connected else 'off' }}"></span>
-          Connections
+          <span class="nav-label">Connections</span>
         </a>
       </li>
       <li>
-        <a href="{{ url_for('feedback_page') }}" class="{{ 'active' if active == 'feedback' else '' }}">
-          <span class="dot off"></span>
-          Feedback
+        <a href="{{ url_for('dashboard_page') }}" title="Application Dashboard" aria-label="Application Dashboard" class="{{ 'active' if active == 'dashboard' else '' }}">
+          <span class="dot {{ 'on' if status.db_initialized else 'off' }}"></span>
+          <span class="nav-label">Application Dashboard</span>
         </a>
       </li>
-    </ul>
-    <ul class="sidenav-secondary">
       <li>
-        <a href="{{ url_for('schedule_page') }}" class="{{ 'active' if active == 'schedule' else '' }}">Schedule</a>
-      </li>
-      <li>
-        <a href="{{ url_for('dashboard_page') }}" class="{{ 'active' if active == 'dashboard' else '' }}">Dashboard</a>
+        <a href="{{ url_for('schedule_page') }}" title="Schedule" aria-label="Schedule" class="{{ 'active' if active == 'schedule' else '' }}">
+          <span class="dot {{ 'on' if status.schedule_installed else 'off' }}"></span>
+          <span class="nav-label">Schedule</span>
+        </a>
       </li>
     </ul>
     <div class="theme-switch">
@@ -66,20 +65,26 @@
         <input type="checkbox" id="theme-toggle" aria-label="Dark mode">
         <span class="slider"></span>
       </label>
-      <span id="theme-label">Dark mode</span>
+      <span id="theme-label" class="nav-label">Dark mode</span>
     </div>
     {% if current_user %}
-      {# MULTI-002: who is logged in — quiet, bottom of the sidebar. Log out ends the
-         app's run as this user and brings the login page back. #}
+      {# MULTI-002: who is logged in. Owner 2026-12-09: pinned to the very bottom of the
+         sidebar as its own profile block. Log out ends the app's run as this user and
+         brings the login page back. RESP-001: in the icon rail the name hides and the
+         button keeps its one drawn icon (same button, aria-label carries the name). #}
       <div class="sidenav-user">
-        <span class="sidenav-user-name" title="Logged in as {{ current_user }}">{{ current_user }}</span>
+        <span class="sidenav-user-avatar" aria-hidden="true">{{ current_user[:1]|upper }}</span>
+        <span class="sidenav-user-name nav-label" title="Logged in as {{ current_user }}">{{ current_user }}</span>
         <form method="post" action="{{ url_for('logout') }}" id="sidenav-logout">
-          <button type="submit" class="btn small ghost">Log out</button>
+          <button type="submit" class="btn small ghost" aria-label="Log out" title="Log out">
+            <svg class="logout-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 2.5h-2A1.5 1.5 0 0 0 3 4v8a1.5 1.5 0 0 0 1.5 1.5h2M7 8h6M10.5 5.5 13 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="nav-label">Log out</span>
+          </button>
         </form>
       </div>
     {% endif %}
   </nav>
-  <main class="content">
+  <main class="content{% block main_class %}{% endblock %}">
     {% if stop_banner %}
       <div class="banner {{ 'ok' if stop_banner.ok else 'warn' }}">{{ stop_banner.message }}</div>
     {% endif %}

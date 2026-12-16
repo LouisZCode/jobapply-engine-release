@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "notes": "BRAIN-003: one Z.ai entry tested on both platforms, one connection at a time, Chrome finds a free port",
-  "engine": "53167a01a2d968fcadd16a9dea53fac90292c329",
-  "date": "2026-11-30T14:03:46Z"
+  "notes": "First shared build (2026-12-16): any AI for the test round, database tool on Python 3.12, round summary to PostHog, Keychain fix, install page",
+  "engine": "4dd9fb3e215a9ee0e4f3f1e9e3ddde903cc3c7b0",
+  "date": "2026-12-16T13:20:58Z"
 }

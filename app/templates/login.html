@@ -1,8 +1,13 @@
 {# login.html — MULTI-002: the shared-Mac front door. Same calm single-column frame as
    the onboarding door (wizard-*). Nobody logged in: pick a name, type its password,
    or create the first/another user — the app then restarts as that user (exit 62 ->
-   run_app.sh's switch loop) and this page polls /health until it's up. Logged in: only
-   "Logged in as <name>." + Log out, the way back here. No framework, no dependencies. #}
+   run_app.sh's switch loop) and this page polls /health until it's up.
+   REOPEN-001: with a valid session cookie the server redirects this page to / —
+   the app simply reopens as the last user. Only a window WITHOUT a valid cookie
+   (another app/browser, an expired session) lands here in user mode: "Logged in as
+   <name>" + password + Continue (re-issues the session in place, no restart) +
+   Switch user (the old Log out — the app restarts onto the full picker).
+   No framework, no dependencies. #}
 <!doctype html>
 <html lang="en">
 <head>
@@ -26,14 +31,25 @@
   <main class="wizard-card">
     <div id="login-view">
       {% if active %}
-        {# User mode: the only thing this page offers is the way out — Log out switches
-           the app back to this page with the full user picker. #}
+        {# User mode WITHOUT a valid cookie (REOPEN-001): the way back in is this
+           user's password — Continue re-issues the session without a restart. If
+           this window did have a valid cookie, the server already sent us to /. #}
         <div class="wizard-hero">
           <h1>Who's applying?</h1>
           <p class="wizard-lede">Logged in as {{ active }}.</p>
         </div>
+        <div class="banner bad" id="login-banner" style="display:none;"></div>
+        <form method="post" action="{{ url_for('login_continue') }}" id="continue-form">
+          <div class="field">
+            <label for="continue-password" id="continue-password-label">Password for {{ active }}</label>
+            <input type="password" name="password" id="continue-password" autocomplete="current-password">
+          </div>
+          <div class="wizard-nav">
+            <button type="submit" class="btn">Continue</button>
+          </div>
+        </form>
         <form method="post" action="{{ url_for('logout') }}" id="logout-form" class="wizard-nav">
-          <button type="submit" class="btn secondary">Log out</button>
+          <button type="submit" class="btn secondary">Switch user</button>
         </form>
       {% else %}
         <div class="wizard-hero">
@@ -106,6 +122,7 @@
 
     <div id="login-switching" style="display:none;" class="wizard-hero">
       <h1>Opening Job Apply…</h1>
+      <p class="note" id="switch-stalled" style="display:none;">JobApply did not restart. Close the app and open it again.</p>
     </div>
   </main>
 
@@ -116,10 +133,12 @@
 (function () {
   var view = document.getElementById('login-view');
   var switching = document.getElementById('login-switching');
+  var stalled = document.getElementById('switch-stalled');
   var banner = document.getElementById('login-banner');
   var loginForm = document.getElementById('login-form');
   var createForm = document.getElementById('create-form');
   var createSection = document.getElementById('create-section');
+  var continueForm = document.getElementById('continue-form');
   var logoutForm = document.getElementById('logout-form');
 
   function showBanner(text) {
@@ -137,14 +156,17 @@
   }
 
   // The server restarts itself (switch loop); poll /health until it answers as the
-  // requested user (null after Log out), then land on the app (or back here).
+  // requested user (null after Switch user), then land on the app (or back here).
+  // If it does not come back within ~20 s, stop spinning and say what to do —
+  // never an endless "Opening…" (REOPEN-001; the old deadline hid its message
+  // inside the hidden view, leaving exactly that endless state).
   function waitFor(user, then) {
     if (view) { view.style.display = 'none'; }
     if (switching) { switching.style.display = ''; }
-    var deadline = Date.now() + 15000;
+    var deadline = Date.now() + 20000;
     (function poll() {
       if (Date.now() > deadline) {
-        showBanner("Still starting — give it a moment, then reload this page.");
+        if (stalled) { stalled.style.display = ''; }
         return;
       }
       fetch('/health').then(function (r) { return r.json(); }).then(function (d) {
@@ -189,7 +211,12 @@
   if (createForm) {
     wire(createForm, function (d) { waitFor(d.user, function () { window.location.href = '/'; }); });
   }
-  // User mode's Log out: back to this page's full picker once the app has restarted.
+  // Continue (REOPEN-001): no restart happens, the cookie is already set — no
+  // /health polling, straight into the app.
+  if (continueForm) {
+    wire(continueForm, function () { window.location.href = '/'; });
+  }
+  // Switch user: back to this page's full picker once the app has restarted.
   if (logoutForm) {
     wire(logoutForm, function () { waitFor(null, function () { window.location.href = '/login'; }); });
   }

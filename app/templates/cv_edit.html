@@ -1,0 +1,664 @@
+{% extends "layout.html" %}
+{% import "_page_tabs.html" as page_tabs %}
+{% block title %}Edit CV — Job Apply{% endblock %}
+{% block main_class %} content-wide{% endblock %}
+{% block content %}
+{# app/templates/cv_edit.html — CV-001 Phase A: the CV editor. Left: the form by
+   section (basics, experience, projects, skills, education, certificates,
+   languages; bullets are one-per-line textareas, keywords the comma line).
+   Right: the live preview — an iframe of /profile/cv/preview?draft=<id> (the
+   house style with grey placeholders on empty fields). Every change also POSTs
+   the form to /profile/cv/preview-live (debounced 120 ms) and swaps the reply's
+   <body> into the iframe in place — no reload, zoom and scroll stay put; the
+   draft itself is autosaved debounced 700 ms to /profile/cv/draft (via=js →
+   JSON {ok, pages} for the page-count note; nothing the preview shows is saved
+   until Save). "Save draft" submits here (works without JS), "Save as PDF"
+   submits to /profile/cv/save via formaction — so the PDF is always made from
+   exactly what's on screen; the save bar (owner round 2026-12-12) sits at the
+   TOP of the preview column, sticky, always above the PDF. Narrow window: the
+   preview drops below the form.
+   CV-001 Phase C adds the ask card at the top of the left column: one
+   instruction to the saved AI comes back as a list of changes the user
+   accepts or rejects before anything touches the draft. #}
+<h1>Profile</h1>
+{{ page_tabs.row([
+  {"key": "cvs", "label": "CVs", "href": url_for('profile_page')},
+  {"key": "about", "label": "About you", "href": url_for('profile_about_page')},
+  {"key": "background", "label": "Background", "href": url_for('documents_page')},
+], subtab) }}
+
+{% if imported_source %}
+{# CV-001 Phase B: this draft was read out of an uploaded PDF by the saved AI —
+   one muted provenance line, no buttons or links (the import's ERRORS-001
+   warning belongs to the reader, not to a control). Owner round 2026-12-12:
+   the read's seconds show ONCE (the server pops the timing from the draft at
+   this render), as the same quiet line the ask's review carries. #}
+<p class="note cv-import-note" id="cv-import-note">Read from {{ imported_source }} by {{ ai_badge.name if ai_badge else 'the AI' }}. Check every line before saving — the AI can misread a PDF.</p>
+{% if import_seconds %}
+<p class="note" id="cv-import-seconds">{{ ai_badge.name if ai_badge else 'The AI' }} read your CV in {{ import_seconds }} s.</p>
+{% endif %}
+{% endif %}
+
+<div class="cv-editor">
+  <div class="cv-left-col">
+
+    {# CV-001 Phase C: "Ask the AI to change something" — the card sits at the
+       top of the left column, ABOVE the form, with its own little form(s) so
+       the editor's one big form stays untouched. Three states, all
+       server-rendered truth: waiting (a cv_change job for this draft is
+       running), review (a stored suggestion with changes), or the idle ask
+       (which also carries an error / zero-changes line from the last ask). #}
+    {% if ask_state == 'waiting' %}
+    <div class="card cv-ask-card" id="cv-ask-card">
+      <h2>Ask the AI to change something</h2>
+      {# Owner round 2026-12-12: a live seconds counter computed from the job's
+         REAL start (data-started-at, epoch from the server) — a reload keeps
+         the right number, and a hidden tab's throttled timer only delays the
+         repaint, never the value (it is derived from the stamp, not counted). #}
+      <p class="cv-ask-status" aria-live="polite" data-ai-waiting="{{ draft_id }}"><span class="spinner" aria-hidden="true"></span>Asking {{ ask_provider }}… <span class="cv-ask-elapsed" id="cv-ask-elapsed" data-started-at="{{ ask_started_at or '' }}" aria-hidden="true">0 s</span></p>
+      <p class="note">The form is locked until the answer arrives — usually under a minute.</p>
+    </div>
+    {% elif ask_state == 'review' and suggestion.changes %}
+    <form method="post" action="{{ url_for('profile_cv_ai_change_apply') }}" class="card cv-ask-card" id="cv-review-form">
+      <input type="hidden" name="draft" value="{{ draft_id }}">
+      <h2>{{ ask_provider }} suggests {{ suggestion.changes | length }} change{{ 's' if suggestion.changes | length != 1 }}</h2>
+      {% if suggestion.seconds %}<p class="note">{{ ask_provider }} answered in {{ suggestion.seconds }} s.</p>{% endif %}
+      {% if suggestion.note %}<p class="note">{{ suggestion.note }}</p>{% endif %}
+      <ul class="cv-change-list">
+        {% for c in suggestion.changes %}
+        <li class="cv-change">
+          <label class="cv-change-row">
+            <input type="checkbox" name="accept" value="{{ c.id }}" checked>
+            <span class="cv-change-body">
+              <span class="cv-change-head">{{ c.section_label }} · {{ c.label }}</span>
+              {% if c.old %}<span class="cv-change-text cv-change-old">{{ c.old }}</span>{% endif %}
+              {% if c.new %}<span class="cv-change-text cv-change-new">{{ c.new }}</span>{% endif %}
+            </span>
+          </label>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="cv-change-actions">
+        <button type="submit" class="btn">Apply selected</button>
+        <button type="submit" class="btn ghost" formaction="{{ url_for('profile_cv_ai_change_discard') }}">Discard</button>
+      </div>
+    </form>
+    {% else %}
+    <form method="post" action="{{ url_for('profile_cv_ai_change') }}" class="card cv-ask-card" id="cv-ask-form">
+      <input type="hidden" name="draft" value="{{ draft_id }}">
+      <h2>Ask the AI to change something</h2>
+      {% if ask_state == 'error' %}
+      <div class="banner warn">{{ suggestion.error }}</div>
+      {% elif ask_state == 'nochange' %}
+      <p class="note">No changes — {{ suggestion.note or 'the AI found nothing to change' }}.</p>
+      {% elif ask_error %}
+      <div class="banner warn">{{ ask_error }}</div>
+      {% endif %}
+      {% if ai_badge %}
+      <div class="field">
+        <label for="cv-instruction">What should change?</label>
+        <textarea id="cv-instruction" name="instruction" rows="3"></textarea>
+        <p class="note">For example: Add my new role at Acme since March 2026 as Senior Recruiter. Shorten the profile to three lines.</p>
+      </div>
+      <button type="submit" class="btn" id="cv-ask-btn">Ask {{ ai_badge.name }}</button>
+      {% else %}
+      <p class="note"><a href="{{ url_for('connections') }}#intelligence">Connect an AI first</a> — it helps with everything else.</p>
+      {% endif %}
+    </form>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('profile_cv_draft_save') }}" id="cv-editor-form" class="card cv-editor-formcol">
+      <input type="hidden" name="draft" value="{{ draft_id }}">
+      {% if imported_source %}
+      {# The import's provenance rides on every post (autosave included) so the
+         meta — and this line — survive reloads and the Save-as-PDF sidecar. #}
+      <input type="hidden" name="cv_imported" value="1">
+      <input type="hidden" name="cv_source_file" value="{{ imported_source }}">
+      {% endif %}
+      {% if cv_tailored %}
+      {# CVSYNC-001 guard flag: a draft born tailored (the later CV-002 tailor
+         flow) stays tailored through every save — the sync never asks for it. #}
+      <input type="hidden" name="cv_tailored" value="1">
+      {% endif %}
+
+      <h2>Your CV</h2>
+
+      <h3>Basics</h3>
+      <div class="grid-2">
+        <div class="field"><label for="b_name">Full name</label>
+          <input type="text" id="b_name" name="b_name" value="{{ v.basics.name }}" autocomplete="name"></div>
+        <div class="field"><label for="b_label">Headline</label>
+          <input type="text" id="b_label" name="b_label" value="{{ v.basics.label }}" placeholder="e.g. Data Analyst"></div>
+        <div class="field"><label for="b_email">Email</label>
+          <input id="b_email" name="b_email" type="email" value="{{ v.basics.email }}" autocomplete="email"></div>
+        <div class="field"><label for="b_phone">Phone</label>
+          <input id="b_phone" name="b_phone" type="tel" value="{{ v.basics.phone }}" autocomplete="tel"></div>
+        <div class="field"><label for="b_url">Website</label>
+          <input id="b_url" name="b_url" type="url" value="{{ v.basics.url }}" placeholder="https://"></div>
+      </div>
+      <div class="grid-3 cv-loc-grid">
+        <div class="field"><label for="b_city">City</label>
+          <input type="text" id="b_city" name="b_city" value="{{ v.location.city }}"></div>
+        <div class="field"><label for="b_region">Region</label>
+          <input type="text" id="b_region" name="b_region" value="{{ v.location.region }}"></div>
+        <div class="field"><label for="b_cc">Country</label>
+          <input type="text" id="b_cc" name="b_cc" value="{{ v.location.countryCode }}"></div>
+      </div>
+      <div class="field">
+        <label for="b_summary">Profile</label>
+        <textarea id="b_summary" name="b_summary" rows="4">{{ v.basics.summary }}</textarea>
+        <p class="note">Three to five lines at the top of the CV — who you are and what you bring.</p>
+      </div>
+
+      <div class="cv-section-head">
+        <h3>Profiles</h3>
+        <button type="button" class="btn small ghost row-list-add" data-add="cv-profiles-template">+ Add profile</button>
+      </div>
+      <div class="cv-entries" data-section="profiles">
+        {% for p in v.profiles %}
+        <div class="cv-entry">
+          <div class="grid-2 cv-entry-grid">
+            <div class="field"><label>Network</label>
+              <input type="text" name="p_network" value="{{ p.network }}" placeholder="e.g. LinkedIn" aria-label="Profile network"></div>
+            <div class="field cv-entry-grow"><label>URL</label>
+              <input name="p_url" type="url" value="{{ p.url }}" aria-label="Profile URL"></div>
+            <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this profile">
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="cv-section-head">
+        <h3>Experience</h3>
+        <button type="button" class="btn small ghost row-list-add" data-add="cv-work-template">+ Add role</button>
+      </div>
+      <div class="cv-entries" data-section="work">
+        {% for w in v.work %}
+        <div class="cv-entry">
+          <div class="grid-2 cv-entry-grid">
+            <div class="field"><label>Company</label>
+              <input type="text" name="w_name" value="{{ w.name }}" aria-label="Company"></div>
+            <div class="field"><label>Role</label>
+              <input type="text" name="w_position" value="{{ w.position }}" aria-label="Role"></div>
+            <div class="field"><label>Location</label>
+              <input type="text" name="w_location" value="{{ w.location }}" aria-label="Location"></div>
+            <div class="cv-dates">
+              <div class="field"><label>Start</label>
+                <input type="text" name="w_start" value="{{ w.start }}" aria-label="Start (e.g. 2022)"></div>
+              <div class="field"><label>End</label>
+                <input type="text" name="w_end" value="{{ w.end }}" aria-label="End (e.g. 2026-02, or present)"></div>
+            </div>
+          </div>
+          <div class="field">
+            <label>Bullets</label>
+            <textarea name="w_highlights" rows="3" aria-label="Bullets, one per line">{{ w.highlights_text }}</textarea>
+            <p class="note">One achievement per line.</p>
+          </div>
+          <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this role">
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="cv-section-head">
+        <h3>Projects</h3>
+        <button type="button" class="btn small ghost row-list-add" data-add="cv-projects-template">+ Add project</button>
+      </div>
+      <div class="cv-entries" data-section="projects">
+        {% for p in v.projects %}
+        <div class="cv-entry">
+          <div class="grid-2 cv-entry-grid">
+            <div class="field"><label>Name</label>
+              <input type="text" name="pr_name" value="{{ p.name }}" aria-label="Project name"></div>
+            <div class="field cv-entry-grow"><label>One-line description</label>
+              <input type="text" name="pr_desc" value="{{ p.description }}" aria-label="Project description"></div>
+          </div>
+          <div class="field">
+            <label>Bullets</label>
+            <textarea name="pr_highlights" rows="3" aria-label="Project bullets, one per line">{{ p.highlights_text }}</textarea>
+          </div>
+          <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this project">
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="cv-section-head">
+        <h3>Skills</h3>
+        <button type="button" class="btn small ghost row-list-add" data-add="cv-skills-template">+ Add group</button>
+      </div>
+      <div class="cv-entries" data-section="skills">
+        {% for s in v.skills %}
+        <div class="cv-entry">
+          <div class="grid-2 cv-entry-grid">
+            <div class="field"><label>Group</label>
+              <input type="text" name="s_name" value="{{ s.name }}" placeholder="e.g. Data &amp; infra" aria-label="Skill group"></div>
+            <div class="field cv-entry-grow"><label>Skills</label>
+              <input type="text" name="s_keywords" value="{{ s.keywords_csv }}" aria-label="Skills, comma separated"></div>
+            <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this skill group">
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="cv-section-head">
+        <h3>Education</h3>
+        <button type="button" class="btn small ghost row-list-add" data-add="cv-education-template">+ Add education</button>
+      </div>
+      <div class="cv-entries" data-section="education">
+        {% for e in v.education %}
+        <div class="cv-entry">
+          <div class="grid-2 cv-entry-grid">
+            <div class="field"><label>School</label>
+              <input type="text" name="e_institution" value="{{ e.institution }}" aria-label="School"></div>
+            <div class="field"><label>Degree</label>
+              <input type="text" name="e_area" value="{{ e.area }}" aria-label="Degree"></div>
+            <div class="field"><label>Level</label>
+              <input type="text" name="e_study" value="{{ e.study }}" placeholder="e.g. BSc" aria-label="Level (e.g. BSc)"></div>
+            <div class="cv-dates">
+              <div class="field"><label>Start</label>
+                <input type="text" name="e_start" value="{{ e.start }}" aria-label="Start (e.g. 2015)"></div>
+              <div class="field"><label>End</label>
+                <input type="text" name="e_end" value="{{ e.end }}" aria-label="End (e.g. 2019)"></div>
+            </div>
+            <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this education entry">
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="cv-section-head">
+        <h3>Certificates</h3>
+        <button type="button" class="btn small ghost row-list-add" data-add="cv-certificates-template">+ Add certificate</button>
+      </div>
+      <div class="cv-entries" data-section="certificates">
+        {% for c in v.certificates %}
+        <div class="cv-entry">
+          <div class="grid-2 cv-entry-grid">
+            <div class="field"><label>Name</label>
+              <input type="text" name="c_name" value="{{ c.name }}" aria-label="Certificate name"></div>
+            <div class="field"><label>Issuer</label>
+              <input type="text" name="c_issuer" value="{{ c.issuer }}" aria-label="Issuer"></div>
+            <div class="field"><label>Date</label>
+              <input type="text" name="c_date" value="{{ c.date }}" aria-label="Date (e.g. May 2026)"></div>
+            <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this certificate">
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="cv-section-head">
+        <h3>Languages</h3>
+        <button type="button" class="btn small ghost row-list-add" data-add="cv-languages-template">+ Add language</button>
+      </div>
+      <div class="cv-entries" data-section="languages">
+        {% for l in v.languages %}
+        <div class="cv-entry">
+          <div class="grid-2 cv-entry-grid">
+            <div class="field"><label>Language</label>
+              <input type="text" name="l_language" value="{{ l.language }}" aria-label="Language"></div>
+            <div class="field"><label>Fluency</label>
+              <input type="text" name="l_fluency" value="{{ l.fluency }}" placeholder="e.g. Native, C1" aria-label="Fluency"></div>
+            <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this language">
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </form>
+  </div>
+
+  <div class="cv-preview-col">
+    {# The save bar (owner round 2026-12-12) sits at the TOP of the preview
+       column, sticky with it — always above the PDF, never lost at the bottom
+       of a long form. It stays OUTSIDE the editor form (forms cannot nest), so
+       its controls associate with #cv-editor-form through the standard form=
+       attribute — a submit still posts exactly what is on screen. #}
+    <div class="card cv-editor-bar" id="cv-editor-bar">
+      <div class="field cv-save-name">
+        <label for="cv_title_field">CV name</label>
+        <input type="text" id="cv_title_field" name="cv_title_field" value="{{ title }}"
+               aria-label="CV name" form="cv-editor-form">
+      </div>
+      <button type="submit" class="btn ghost" form="cv-editor-form">Save draft</button>
+      <span class="save-note" aria-live="polite" id="cv-autosave-note"></span>
+      <button type="submit" class="btn" form="cv-editor-form" formaction="{{ url_for('profile_cv_save') }}">Save as PDF</button>
+    </div>
+    <div class="cv-paper">
+      <iframe id="cv-preview-frame" title="CV preview" src="{{ url_for('profile_cv_preview') }}?draft={{ draft_id }}"></iframe>
+    </div>
+    <p class="note cv-page-note" id="cv-page-note" aria-live="polite">{% if pages and pages > 2 %}Your CV is {{ pages }} pages — 1 to 2 reads best.{% endif %}</p>
+  </div>
+</div>
+
+{# Empty-entry templates for the + Add buttons (JS clones these; the parallel
+   field names mean getlist() needs no counting). #}
+<template id="cv-profiles-template">
+  <div class="cv-entry">
+    <div class="grid-2 cv-entry-grid">
+      <div class="field"><label>Network</label>
+        <input type="text" name="p_network" value="" placeholder="e.g. LinkedIn" aria-label="Profile network"></div>
+      <div class="field cv-entry-grow"><label>URL</label>
+        <input name="p_url" type="url" value="" aria-label="Profile URL"></div>
+      <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this profile">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+</template>
+<template id="cv-work-template">
+  <div class="cv-entry">
+    <div class="grid-2 cv-entry-grid">
+      <div class="field"><label>Company</label>
+        <input type="text" name="w_name" value="" aria-label="Company"></div>
+      <div class="field"><label>Role</label>
+        <input type="text" name="w_position" value="" aria-label="Role"></div>
+      <div class="field"><label>Location</label>
+        <input type="text" name="w_location" value="" aria-label="Location"></div>
+      <div class="cv-dates">
+        <div class="field"><label>Start</label>
+          <input type="text" name="w_start" value="" aria-label="Start (e.g. 2022)"></div>
+        <div class="field"><label>End</label>
+          <input type="text" name="w_end" value="" aria-label="End (e.g. 2026-02, or present)"></div>
+      </div>
+    </div>
+    <div class="field">
+      <label>Bullets</label>
+      <textarea name="w_highlights" rows="3" aria-label="Bullets, one per line"></textarea>
+    </div>
+    <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this role">
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</template>
+<template id="cv-projects-template">
+  <div class="cv-entry">
+    <div class="grid-2 cv-entry-grid">
+      <div class="field"><label>Name</label>
+        <input type="text" name="pr_name" value="" aria-label="Project name"></div>
+      <div class="field cv-entry-grow"><label>One-line description</label>
+        <input type="text" name="pr_desc" value="" aria-label="Project description"></div>
+    </div>
+    <div class="field">
+      <label>Bullets</label>
+      <textarea name="pr_highlights" rows="3" aria-label="Project bullets, one per line"></textarea>
+    </div>
+    <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this project">
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</template>
+<template id="cv-skills-template">
+  <div class="cv-entry">
+    <div class="grid-2 cv-entry-grid">
+      <div class="field"><label>Group</label>
+        <input type="text" name="s_name" value="" placeholder="e.g. Data &amp; infra" aria-label="Skill group"></div>
+      <div class="field cv-entry-grow"><label>Skills</label>
+        <input type="text" name="s_keywords" value="" aria-label="Skills, comma separated"></div>
+      <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this skill group">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+</template>
+<template id="cv-education-template">
+  <div class="cv-entry">
+    <div class="grid-2 cv-entry-grid">
+      <div class="field"><label>School</label>
+        <input type="text" name="e_institution" value="" aria-label="School"></div>
+      <div class="field"><label>Degree</label>
+        <input type="text" name="e_area" value="" aria-label="Degree"></div>
+      <div class="field"><label>Level</label>
+        <input type="text" name="e_study" value="" placeholder="e.g. BSc" aria-label="Level (e.g. BSc)"></div>
+      <div class="cv-dates">
+        <div class="field"><label>Start</label>
+          <input type="text" name="e_start" value="" aria-label="Start (e.g. 2015)"></div>
+        <div class="field"><label>End</label>
+          <input type="text" name="e_end" value="" aria-label="End (e.g. 2019)"></div>
+      </div>
+      <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this education entry">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+</template>
+<template id="cv-certificates-template">
+  <div class="cv-entry">
+    <div class="grid-2 cv-entry-grid">
+      <div class="field"><label>Name</label>
+        <input type="text" name="c_name" value="" aria-label="Certificate name"></div>
+      <div class="field"><label>Issuer</label>
+        <input type="text" name="c_issuer" value="" aria-label="Issuer"></div>
+      <div class="field"><label>Date</label>
+        <input type="text" name="c_date" value="" aria-label="Date (e.g. May 2026)"></div>
+      <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this certificate">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+</template>
+<template id="cv-languages-template">
+  <div class="cv-entry">
+    <div class="grid-2 cv-entry-grid">
+      <div class="field"><label>Language</label>
+        <input type="text" name="l_language" value="" aria-label="Language"></div>
+      <div class="field"><label>Fluency</label>
+        <input type="text" name="l_fluency" value="" placeholder="e.g. Native, C1" aria-label="Fluency"></div>
+      <button type="button" class="btn small ghost cv-entry-remove" data-remove aria-label="Remove this language">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+</template>
+
+<script>
+// CV editor JS: add/remove entries, the live preview (POST the form, swap the
+// reply's <body> into the iframe — no reload), debounced autosave, and the
+// save-as name following the CV name field. Without JS the page still works:
+// Save draft and Save as PDF are normal form submits.
+(function () {
+  var form = document.getElementById('cv-editor-form');
+  if (!form) return;
+  var frame = document.getElementById('cv-preview-frame');
+  var note = document.getElementById('cv-page-note');
+  var saveNote = document.getElementById('cv-autosave-note');
+  // Owner 2026-12-11: the preview is an A4 sheet scaled to fit its column (down
+  // on small windows, up to 1.5x on big ones). The sheet's zoom lives on the
+  // iframe's <html>, so live-preview body swaps never touch it.
+  var A4_PX = 826;  // 210mm sheet + the grey desk around it
+  function fitPaper() {
+    if (!frame) return;
+    try {
+      var doc = frame.contentDocument;
+      if (!doc || !doc.documentElement) return;
+      var z = Math.max(0.4, Math.min(1.5, frame.clientWidth / A4_PX));
+      doc.documentElement.style.zoom = z;
+    } catch (e) {}
+  }
+  if (frame) {
+    frame.addEventListener('load', fitPaper);
+    window.addEventListener('resize', fitPaper);
+    fitPaper();
+  }
+  var nameField = document.getElementById('cv_title_field');
+
+  // + Add: clone the section's template into that section's .cv-entries list
+  // (the head button's next sibling). Names are parallel arrays, so a cloned
+  // row needs no counting — getlist() keeps every row aligned.
+  document.addEventListener('click', function (ev) {
+    var add = ev.target.closest('[data-add]');
+    if (add) {
+      var tpl = document.getElementById(add.getAttribute('data-add'));
+      var head = add.closest('.cv-section-head');
+      var list = head && head.nextElementSibling;
+      if (tpl && list && list.classList.contains('cv-entries')) {
+        list.appendChild(tpl.content.cloneNode(true));
+        var first = list.querySelectorAll('.cv-entry input')[0];
+        if (first) first.focus();
+        scheduleUpdates();
+      }
+      return;
+    }
+    var remove = ev.target.closest('[data-remove]');
+    if (remove) {
+      var entry = remove.closest('.cv-entry');
+      if (entry) entry.remove();
+      scheduleUpdates();
+    }
+  });
+
+  // Live preview (owner 2026-12-11): every change re-renders the paper at
+  // once — POST /profile/cv/preview-live writes nothing (no draft, no file);
+  // the reply's <body> replaces the iframe's in place (DOMParser, no reload:
+  // the head CSS and the <html> zoom stay, the scroll spot is re-applied),
+  // and out-of-order replies are dropped by sequence number.
+  var liveTimer = null;
+  var liveSeq = 0;
+  function scheduleLive() {
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(renderLive, 120);
+  }
+  function renderLive() {
+    if (!frame) return;
+    var seq = ++liveSeq;
+    var fd = new FormData(form);
+    fetch('{{ url_for("profile_cv_preview_live") }}', { method: 'POST', body: fd })
+      .then(function (r) {
+        if (!r.ok) throw new Error('bad');
+        return r.text();
+      })
+      .then(function (text) {
+        if (seq !== liveSeq) return;              // a newer change already won
+        var doc = new DOMParser().parseFromString(text, 'text/html');
+        var idoc = frame.contentDocument;
+        if (!idoc || !doc || !doc.body) return;
+        var y = 0;
+        try { y = frame.contentWindow.scrollY || 0; } catch (e) {}
+        idoc.body.innerHTML = doc.body.innerHTML; // swap in place, no reload
+        try { frame.contentWindow.scrollTo(0, y); } catch (e) {}
+      })
+      .catch(function () {});                     // the next keystroke retries
+  }
+
+  // Debounced autosave (700 ms): the whole form posts to /profile/cv/draft;
+  // the reply carries the fresh (really counted) page number for the note.
+  // The preview does NOT reload here — the live swap above keeps it current.
+  // postDraft is the shared fetch (it returns the promise) — the Ask card
+  // awaits the same save before it lets the ask post (the AI must see exactly
+  // what is on screen), saveDraft is the debounced wrapper.
+  var timer = null;
+  var saving = false;
+  function scheduleSave() {
+    clearTimeout(timer);
+    timer = setTimeout(saveDraft, 700);
+  }
+  function postDraft() {
+    saving = true;
+    if (saveNote) saveNote.textContent = 'Saving…';
+    var fd = new FormData(form);
+    // The bar's visible name input is named cv_title_field so it can sit below
+    // the grid; the draft's title rides along as cv_title (the server reads
+    // cv_title_field first, cv_title second). via=js asks for the JSON reply
+    // ({ok, pages}) — without it the route answers a redirect and the note
+    // would say "Not saved" although the draft landed (found in the Phase C
+    // browser check).
+    fd.set('cv_title', nameField ? nameField.value : '');
+    fd.set('via', 'js');
+    return fetch(form.getAttribute('action'), { method: 'POST', body: fd })
+      .then(function (r) {
+        if (!r.ok || (r.headers.get('content-type') || '').indexOf('json') === -1) {
+          throw new Error('gone');
+        }
+        return r.json();
+      })
+      .then(function (d) {
+        saving = false;
+        if (saveNote) saveNote.textContent = 'Saved';
+        if (note && typeof d.pages === 'number') {
+          note.textContent = d.pages > 2
+            ? 'Your CV is ' + d.pages + ' pages — 1 to 2 reads best.'
+            : '';
+        }
+        return true;
+      });
+  }
+  function saveDraft() {
+    if (saving) { scheduleSave(); return; }
+    postDraft().catch(function () {
+      saving = false;
+      if (saveNote) saveNote.textContent = 'Not saved — try again';
+    });
+  }
+  function scheduleUpdates() { scheduleSave(); scheduleLive(); }
+  form.addEventListener('input', scheduleUpdates);
+  form.addEventListener('change', scheduleUpdates);
+
+  // --- CV-001 Phase C: the ask card --------------------------------------
+  // Ask: the draft autosaves FIRST (the AI sees exactly what is on screen),
+  // then the ask form posts and the PRG round trip lands on the waiting card.
+  // Waiting: the editor's controls are disabled and a small poll watches the
+  // JSON status endpoint — when the ask resolves, one reload lands on the
+  // review (or the error). No full reload happens while waiting.
+  // --- owner round 2026-12-12: the ask's live seconds counter ------------
+  // data-started-at is the JOB's real start (epoch seconds, from the server):
+  // the value is DERIVED from that timestamp on every tick, never counted —
+  // so a reload keeps the right number and a hidden tab's throttled timers
+  // only delay the repaint, never the value itself.
+  var elapsedEl = document.getElementById('cv-ask-elapsed');
+  if (elapsedEl) {
+    var startedAt = parseFloat(elapsedEl.getAttribute('data-started-at')) || 0;
+    var renderElapsed = function () {
+      var secs = startedAt > 0 ? Math.max(0, Math.round(Date.now() / 1000 - startedAt)) : 0;
+      elapsedEl.textContent = secs + ' s';
+    };
+    renderElapsed();
+    setInterval(renderElapsed, 1000);
+  }
+
+  var askForm = document.getElementById('cv-ask-form');
+  if (askForm) {
+    var askSent = false;
+    askForm.addEventListener('submit', function (ev) {
+      if (askSent) return;              // the programmatic re-submit goes through
+      ev.preventDefault();
+      postDraft()
+        .then(function () {
+          askSent = true;
+          askForm.submit();
+        })
+        .catch(function () {
+          saving = false;
+          if (saveNote) saveNote.textContent = 'Not saved — try again';
+        });
+    });
+  }
+  var waiting = document.querySelector('[data-ai-waiting]');
+  if (waiting) {
+    var locked = document.querySelectorAll(
+      '#cv-editor-form input, #cv-editor-form textarea, #cv-editor-form select, ' +
+      '#cv-editor-form button, .cv-editor-bar input, .cv-editor-bar button');
+    for (var li = 0; li < locked.length; li++) locked[li].disabled = true;
+    var askDraft = waiting.getAttribute('data-ai-waiting');
+    var askPoll = setInterval(function () {
+      fetch('{{ url_for("profile_cv_ai_change_status") }}?draft=' + encodeURIComponent(askDraft))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d.running) { clearInterval(askPoll); window.location.reload(); }
+        })
+        .catch(function () {});          // the next tick retries
+    }, 2000);
+  }
+})();
+</script>
+{% endblock %}

@@ -2,7 +2,18 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__sqlite__write_query|mcp__sqlite__create_table",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__sqlite__write_query|mcp__sqlite__create_table|mcp__playwright__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PROJECT_DIR}/claude_applicator/guard_hook.py"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__playwright__browser_click",
         "hooks": [
           {
             "type": "command",

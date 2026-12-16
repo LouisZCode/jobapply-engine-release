@@ -16,7 +16,9 @@ MAX_APPLIES_PER_RUN: 3         # warm-up default (DAILY_APPLY_CAP still bounds t
 DAILY_APPLY_CAP: 13            # rolling 24h, enforced via the DB across ALL runs that day
 ACTION_DELAY_SECONDS: 10-20    # randomized pause before EVERY page action
 APPLY_GAP_SECONDS: 90-240      # randomized extra pause between applications
-RUN_WINDOW_LOCAL: 05:00-20:00  # active daytime hours; outside this window, do not apply
+ROUND_MAX_MINUTES: 180         # a round stops itself after this many minutes (the AI is stopped, the round still ends cleanly); 0 or a non-number means 180
+APPLY_ONE_MAX_MINUTES: 30      # a single-link apply (apply_one.sh) stops itself after this many minutes; 0 or a non-number means 30
+# No run window (RUNWIN-001, 2026-12-03): the daily run starts at the time chosen on Schedule (04:00-05:00 recommended); a test starts when launched.
 
 # Reapply policy: skip a company ONLY if it interviewed us and THEN rejected us within this many
 # days (the one case where re-applying makes no sense). Every other company stays fair game.
@@ -44,3 +46,6 @@ GHOST_SEASONING_DAYS: 45
 #   auto   -> paste/attach the generated letter and submit normally.
 # Product safety default: review — a human approves letter quality before letters go live.
 WRITING_MODE: review
+
+# MAIL_STEPS: on|off — the round's mail check before and after applying; keep off until the mail test is done.
+MAIL_STEPS: off

@@ -1,47 +1,62 @@
 {% extends "layout.html" %}
 {% block title %}Home — Job Apply{% endblock %}
+{% block main_class %} content-broad{% endblock %}
 {% block content %}
 <h1>Home</h1>
 
 {% if setup_warning %}
+  {# ERRORS-001: ONE plain sentence; the setup script's raw output only in the
+     closed Details block (friendly_setup_warning scrubbed + capped it). #}
   <div class="banner bad">
-    <strong>Setup didn't finish on its own — {{ setup_warning.message or "something went wrong." }}</strong>
-    {% if setup_warning.stdout or setup_warning.stderr %}
-      <pre class="log">{{ (setup_warning.stdout ~ "\n" ~ setup_warning.stderr).strip() }}</pre>
-    {% endif %}
+    <span class="banner-line"><strong>{{ setup_warning.message }}</strong></span>
+    {% if setup_warning.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ setup_warning.details }}</pre></details>{% endif %}
   </div>
 {% endif %}
 
-<div class="option-cards">
-  <div class="option-card">
-    <span class="status-badge {{ 'done' if status.claude_connected else '' }}">{{ '✓' if status.claude_connected else '' }}</span>
-    <h2>Connect an AI</h2>
-    <a class="btn {{ 'secondary' if status.claude_connected else '' }}" href="{{ claude_href }}">{{ claude_label }}</a>
-  </div>
-
-  <div class="option-card">
-    <span class="status-badge {{ 'done' if profile_cv_done else '' }}">{{ '✓' if profile_cv_done else '' }}</span>
-    <h2>Your profile &amp; CV</h2>
-    <a class="btn {{ 'secondary' if profile_cv_done else '' }}" href="{{ profile_cv_href }}">{{ profile_cv_label }}</a>
-  </div>
-
-  <div class="option-card">
-    <span class="status-badge {{ 'done' if status.linkedin_confirmed else '' }}">{{ '✓' if status.linkedin_confirmed else '' }}</span>
-    <h2>Connect to LinkedIn</h2>
-    <a class="btn {{ 'secondary' if status.linkedin_confirmed else '' }}" href="{{ linkedin_href }}">{{ linkedin_label }}</a>
-  </div>
+{# PAGES-001 1.2/1.3 (owner plan, 2026-12-10): the three status lines — done = title
+   + a filled green check, not done = title + a hollow mark + ONE short muted hint.
+   No buttons, no links: the left bar is the way there. #}
+<div class="home-status">
+  {% for item in status_items %}
+    <div class="home-status-item{% if item.done %} done{% endif %}">
+      {% if item.done %}
+        <span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      {% else %}
+        <span class="home-check todo" aria-hidden="true"></span>
+      {% endif %}
+      <span class="home-status-text">
+        <span class="home-status-title">{{ item.label }}</span>
+        <span class="vh">{{ 'Done' if item.done else 'Not done' }}</span>
+        {% if not item.done %}<span class="note">{{ item.hint }}</span>{% endif %}
+      </span>
+    </div>
+  {% endfor %}
 </div>
 
+{# RESP-001: the three independent cards rearrange fluidly — stacked at the 960px
+   window minimum, side by side as the window grows (the .card-grid auto-fit grid;
+   DOM order unchanged). The system check stays the page's full-width footer. #}
+<div class="card-grid">
 <div class="card">
   {% if ready %}
-    <div class="ready-row"><span class="status-badge done">✓</span> Ready to run</div>
+    <div class="ready-row"><span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span> Ready to run</div>
+    {# PAGES-001 1.4 follow-up (owner, 2026-12-10): row 1 is horizontal — [logo]
+       short AI name, then [logo] LinkedIn; no model id, no "(GLM)". Row 2, below:
+       the profile line, unchanged. Logos are decorative (the name is the text). #}
+    <ul class="run-details">
+      <li class="run-details-row">
+        <span class="run-detail">{% if run_details.ai_logo %}<img class="{{ run_details.ai_logo_class }}" src="{{ url_for('static', path='logos/' ~ run_details.ai_logo) }}?v={{ static_version }}" alt="" width="18" height="18">{% endif %}{{ run_details.ai_short }}</span>
+        <span class="run-detail"><img src="{{ url_for('static', path='logos/linkedin.svg') }}?v={{ static_version }}" alt="" width="18" height="18">LinkedIn</span>
+      </li>
+      <li>Profile: {{ run_details.profile_label }}</li>
+    </ul>
     <form method="post" action="{{ url_for('run_test') }}">
       <button type="submit" class="btn" {{ 'disabled' if job_status.running }}>Run a test now</button>
     </form>
-    <p class="note" style="margin:8px 0 0;">Just a test. Nothing is submitted.</p>
+    <p class="note run-note">Just a test. Nothing is submitted.</p>
   {% else %}
-    <div class="ready-row"><span class="status-badge">·</span> Not ready yet</div>
-    <ul style="margin:0; padding-left:18px;">
+    <div class="ready-row"><span class="home-check todo" aria-hidden="true"></span> Not ready yet</div>
+    <ul class="missing-list">
       {% for item in readiness_items if not item.ok %}
         <li><a href="{{ item.href }}">{{ item.label }}</a></li>
       {% endfor %}
@@ -49,7 +64,7 @@
   {% endif %}
 
   {% if test_run_banner and not test_run_banner.ok %}
-    <div class="banner bad" style="margin-top:12px;">{{ test_run_banner.message }}</div>
+    <div class="banner bad" style="margin-top:12px;"><span class="banner-line">{{ test_run_banner.message }}</span></div>
   {% endif %}
 
   {% set panel_names = ['test_run'] %}
@@ -57,63 +72,279 @@
   {% include "_job_panel.html" %}
 </div>
 
+{# STREAM-001 Stage B1: the running round's live feed. Metadata (started/running) is
+   rendered here; the lines arrive from the poller below (GET /runs/live). Open while
+   a round runs, closed once the page loads after it ended. #}
+{% if live.exists or job_status.running %}
+<div class="card" id="live-card">
+  <div class="card-head">
+    <h2>Live run</h2>
+    <span class="status-line {{ 'on' if live.running else 'off' }}" id="live-status">
+      {% if live.running %}<span class="live-dot" id="live-dot"></span>{% endif %}<span id="live-status-text">{% if live.running %}Running now · started {{ live.started }}{% else %}Last run · {{ live.started }}{% endif %}</span>
+    </span>
+  </div>
+  <p class="note">Every step the AI takes, as it happens: what it reads, which page it opens, what it types. A test never submits.</p>
+  <details id="live-details" {{ 'open' if live.running }}>
+    <summary>Steps</summary>
+    <pre class="log live-feed" id="live-feed" data-started="{{ live.started }}"></pre>
+  </details>
+</div>
+{% endif %}
+
 <div class="card">
+  {# PAGES-001 1.5 + the 2026-12-10 follow-up: the switch is disabled ONLY when it
+     is OFF and no daily schedule is installed — turning ON needs the schedule,
+     turning OFF is always allowed, so an ON switch without a schedule stays green
+     and switchable. On = green + Yes, off = gray + No, in both themes. #}
   <div class="switch-row">
     <form method="post" action="{{ url_for('power_keep_awake') }}" id="keep-awake-form">
       <input type="hidden" name="turn" value="{{ 'off' if keep_awake.on else 'on' }}">
       <label class="switch" title="{{ 'On — click to turn off' if keep_awake.on else 'Off — click to turn on' }}">
-        <input type="checkbox" {{ 'checked' if keep_awake.on }} onchange="document.getElementById('keep-awake-form').submit()">
+        <input type="checkbox" aria-label="Keep this Mac awake for the daily run" {{ 'checked' if keep_awake.on }} {{ 'disabled' if keep_awake_locked else '' }} onchange="document.getElementById('keep-awake-form').submit()">
         <span class="slider"></span>
       </label>
     </form>
-    <div class="switch-text">
+    <span class="keep-onoff">{{ 'Yes' if keep_awake.on else 'No' }}</span>
+    <div class="keep-label">
       <strong>Keep this Mac awake for the daily run</strong>
-      <span class="note">
-        {% if keep_awake.on %}
-          On — wakes at {{ keep_awake.time }} every day.
-        {% else %}
-          Off — if this Mac is asleep at {{ schedule_run_time }}, the daily run can't start.
-        {% endif %}
-        Daily run at {{ schedule_run_time }}. To change these, go to <a href="{{ url_for('schedule_page') }}">Schedule</a>.
-      </span>
+      {% if keep_awake_locked %}<span class="note">Set up your schedule first.</span>{% endif %}
     </div>
   </div>
   {% if keep_awake_result and not keep_awake_result.ok %}
-    <div class="banner bad" style="margin:12px 0 0;">{{ keep_awake_result.message or (keep_awake_result.stderr or "")|truncate(200) }}</div>
+    {# ERRORS-001: ONE plain sentence ("The Mac could not be kept awake. …"); the
+       raw pmset/osascript output only in the closed Details block. #}
+    <div class="banner bad" style="margin:12px 0 0;">
+      <span class="banner-line">{{ keep_awake_result.message }}</span>
+      {% if keep_awake_result.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ keep_awake_result.details }}</pre></details>{% endif %}
+    </div>
   {% elif keep_awake_result and keep_awake_result.ok and keep_awake_result.stub %}
     <div class="banner warn" style="margin:12px 0 0;">{{ keep_awake_result.message }}</div>
   {% endif %}
-  <hr class="section-divider" style="margin:14px 0;">
-  <div class="switch-row">
-    <span class="status-badge {{ 'ok' if agents.apply.loaded else ('warn' if agents.apply.installed else 'bad') }}">
-      {{ '●' if agents.apply.loaded else '○' }}
+</div>
+</div><!-- /card-grid -->
+
+{# PAGES-001 1.1 (owner answers, 2026-12-10): the system check lives at the BOTTOM of
+   Home — ONE muted line while all is well; on any failure the line turns red, the
+   failure message sits right here in red, and a small "Check again" appears so the
+   user can retry after fixing. It runs once a day (server.py), not on every app open;
+   this page's poller refreshes the line every 3 s while a check is running. #}
+<div class="syscheck-footer" id="syscheck-row">
+  <div class="syscheck-line-row">
+    <span class="status-line {{ syscheck.line_class }}" id="syscheck-line" data-running="{{ '1' if syscheck.running else '' }}">
+      <span class="dot"></span><span id="syscheck-text" aria-live="polite">{{ syscheck.line_text }}</span>
     </span>
-    <div class="switch-text">
-      <strong>Daily run {{ 'scheduled' if agents.apply.loaded else ('paused' if agents.apply.installed else 'not installed') }}</strong>
-      <span class="note">
-        {% if health.exists %}
-          Last clean run: {{ health.apply.last_ok_end or 'none yet' }} ·
-          mail sweep: {{ health.sweep.last_ok_end or 'never' }}{% if health.sweep.stale %} (stale){% endif %} ·
-        {% endif %}
-        <a href="{{ url_for('schedule_page') }}">Schedule &amp; health details</a>
-      </span>
-    </div>
+    {% if syscheck.failed_text %}
+      <form method="post" action="{{ url_for('checks_run') }}" id="syscheck-again">
+        <button type="submit" class="btn small secondary">Check again</button>
+      </form>
+    {% endif %}
+  </div>
+  <div class="banner bad" id="syscheck-warning" {{ '' if syscheck.failed_text else 'hidden' }} style="margin:10px 0 0;">
+    {% if syscheck.failed_text %}
+    {# ERRORS-001: the line names the failed part in plain words; the check's own
+       detail (file paths, library text) sits only in the closed Details block. #}
+    <span class="banner-line" id="syscheck-warning-text">A system check failed — {{ syscheck.failed_text }}. Fix it before trusting a run.</span>
+    <details class="err-details" id="syscheck-warning-details" {{ '' if syscheck.failed_details else 'hidden' }}><summary>Details</summary><pre class="log" id="syscheck-warning-log">{{ syscheck.failed_details }}</pre></details>
+    {% endif %}
   </div>
 </div>
+{% endblock %}
 
-<p class="note">
-  {% if usage.all.runs %}
-    AI usage — today: {{ fmt_tokens(usage.today.total) }} tokens{% if usage.today.runs %} in {{ usage.today.runs }} run{{ '' if usage.today.runs == 1 else 's' }}{% endif %} ·
-    all time: {{ fmt_tokens(usage.all.total) }} tokens in {{ usage.all.runs }} run{{ '' if usage.all.runs == 1 else 's' }} (≈ ${{ '%.2f' % usage.all.cost_usd }} API-equivalent).
-  {% else %}
-    AI usage — nothing recorded yet.
-  {% endif %}
-  {% if claude_usage.state == 'limited' %}
-    <strong>Plan limit reached{{ (' — resets around ' ~ claude_usage.resets) if claude_usage.resets }}.</strong>
-  {% endif %}
-  <span class="info" tabindex="0">ⓘ<span class="tip">Counted from each run's own record: input, output and cache tokens across everything the AI did in that run (tool calls, sub-agents, mail agent, the daily applies). The AI plan doesn't expose remaining percentage to apps, so there's no allowance bar — if a run hits your plan limit it pauses and the next scheduled run picks up again. Full breakdown on the Dashboard.</span></span>
-</p>
+{% block scripts %}
+<script>
+// The system-check line (SYSCHECK-001, moved to the bottom of Home by PAGES-001 1.1).
+// Polls GET /checks every 3 s ONLY while a check is running, then stops. Every update
+// is textContent (the details carry file paths — never trusted as HTML); a failure
+// turns the line red (status-line bad), fills the red message under it and makes sure
+// the small retry button is there (the server renders it only for a failed last
+// check; a check that fails while this page is open gets one from here).
+(function () {
+  var line = document.getElementById('syscheck-line');
+  var text = document.getElementById('syscheck-text');
+  if (!line || !text || line.getAttribute('data-running') !== '1') { return; }
+  var LABELS = { database: 'database', browser_tool: 'browser tool', database_tool: 'database tool' };
+  // ERRORS-001: a failed part is named in plain words (the same sentence the
+  // server renders); the check's own detail (file paths, library text) goes ONLY
+  // into the red banner's Details block.
+  var WORDS = { database: 'The applications list could not be read',
+                browser_tool: 'The browser tool did not start',
+                database_tool: 'The database tool did not start' };
 
-<p class="advanced-links">Advanced: <a href="{{ url_for('schedule_page') }}">Schedule</a> &middot;
-  <a href="{{ url_for('dashboard_page') }}">Dashboard</a></p>
+  function checkPart(c) {
+    if (c.ok === true) { return { ok: true, text: (LABELS[c.id] || c.id || 'check') + ' ok' }; }
+    if (c.ok === false) {
+      return { ok: false, text: WORDS[c.id] || 'A check did not finish',
+               detail: (c.detail || '').trim() };
+    }
+    return null;  // skipped — never shown as a failure
+  }
+
+  function ensureAgainButton() {
+    if (document.getElementById('syscheck-again')) { return; }
+    var row = document.querySelector('.syscheck-line-row');
+    var form = document.createElement('form');
+    form.method = 'post';
+    form.action = '/checks/run';
+    form.id = 'syscheck-again';
+    var btn = document.createElement('button');
+    btn.type = 'submit';
+    btn.className = 'btn small secondary';
+    btn.textContent = 'Check again';
+    form.appendChild(btn);
+    row.appendChild(form);
+  }
+
+  function render(d) {
+    if (d.running) { text.textContent = 'System check running…'; return true; }
+    var r = d.result;
+    if (!r) { return false; }
+    var parts = [], failed = null, failedDetail = '';
+    (r.checks || []).forEach(function (c) {
+      var p = checkPart(c);
+      if (p) {
+        parts.push(p.text);
+        if (!p.ok && !failed) { failed = p.text; failedDetail = p.detail; }
+      }
+    });
+    if (d.ai_tools) {
+      parts.push(d.ai_tools);
+      if (!failed) { failed = d.ai_tools; failedDetail = (d.ai_tools_details || '').trim(); }
+    }
+    else if (d.ai_ok) { parts.push('AI ok'); }
+    var at = r.at || '';
+    var hhmm = at.length >= 16 ? at.slice(11, 16) : at;
+    text.textContent = 'System check ' + hhmm + (parts.length ? ' · ' + parts.join(' · ') : '');
+    line.className = 'status-line ' + (failed ? 'bad' : 'on');
+    var warn = document.getElementById('syscheck-warning');
+    if (warn) {
+      if (failed) {
+        var warnText = document.getElementById('syscheck-warning-text');
+        var warnDetails = document.getElementById('syscheck-warning-details');
+        var warnLog = document.getElementById('syscheck-warning-log');
+        if (warnText) { warnText.textContent = 'A system check failed — ' + failed + '. Fix it before trusting a run.'; }
+        if (warnLog) { warnLog.textContent = failedDetail; }
+        if (warnDetails) { warnDetails.hidden = !failedDetail; }
+        warn.hidden = false;
+        ensureAgainButton();
+      } else {
+        warn.hidden = true;
+      }
+    }
+    return false;  // done — stop polling
+  }
+
+  function poll() {
+    fetch('/checks', { credentials: 'same-origin' }).then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (render(d)) { setTimeout(poll, 3000); }
+      })
+      .catch(function () { setTimeout(poll, 4000); });  // server may be restarting
+  }
+
+  poll();
+})();
+</script>
+<script>
+// STREAM-001 Stage B1 — the "Live run" card. Polls /runs/live in byte-offset chunks:
+// the first fetch (no `after`) gets the tail of the current round, every later fetch
+// asks for "everything after byte N" (&after=&run=, so a new round's file is detected
+// and answered with reset:true). Polls every 2 s while the feed says a round is
+// running OR the shared job panel says a job runs; when neither does, one final fetch
+// picks up the last lines and the poller stops. Feed lines contain text taken from
+// web pages — every line is built with createElement + textContent, never innerHTML.
+(function () {
+  var feed = document.getElementById('live-feed');
+  if (!feed) { return; }
+  var details = document.getElementById('live-details');
+  var statusText = document.getElementById('live-status-text');
+  var dot = document.getElementById('live-dot');
+  var started = feed.getAttribute('data-started') || '';
+  var after = null;
+  var run = null;
+  var finalFetch = false;
+  var lastLineAt = 0;
+  var MAX_LINES = 1000;
+
+  function atBottom() {
+    return feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 4;
+  }
+
+  // One class per line, read back from its fields (HH:MM:SS · source · kind · text).
+  function lineClass(line) {
+    var f = line.split(' · ');
+    var source = f.length > 1 ? f[1] : '';
+    var kind = /^q\d+\.a\d+$/.test(source) && f.length > 2 ? f[2] : '';
+    if (kind === 'ERROR') { return 'lf-err'; }
+    if (source === 'marker') { return 'lf-mark'; }
+    if (source === 'still working' || source === 'feed') { return 'lf-idle'; }
+    if (kind === 'tool') { return 'lf-tool'; }
+    if (kind === 'ok') { return 'lf-ok'; }
+    if (kind === 'says' || kind === 'thinks') { return 'lf-say'; }
+    if (source === 'wrapper') { return 'lf-wrap'; }
+    return '';
+  }
+
+  function render(data) {
+    var stick = atBottom();
+    if (data.reset) {
+      while (feed.firstChild) { feed.removeChild(feed.firstChild); }  // a new round
+    }
+    for (var i = 0; i < data.lines.length; i++) {
+      var el = document.createElement('span');
+      var cls = lineClass(data.lines[i]);
+      if (cls) { el.className = cls; }
+      el.textContent = data.lines[i];
+      feed.appendChild(el);
+    }
+    while (feed.childNodes.length > MAX_LINES) { feed.removeChild(feed.firstChild); }
+    if (data.lines.length) { lastLineAt = Date.now(); }
+    if (data.run) { run = data.run; }
+    if (data.started) { started = data.started; }  // a new round brings its own start time
+    after = data.next;
+    if (stick) { feed.scrollTop = feed.scrollHeight; }  // follow only if already at the bottom
+    if (details && data.running && !details.open) { details.open = true; }
+    if (dot) { dot.style.display = data.running ? '' : 'none'; }
+    var statusEl = document.getElementById('live-status');
+    if (statusEl) { statusEl.className = 'status-line ' + (data.running ? 'on' : 'off'); }
+    if (statusText) {
+      if (data.running) {
+        var ago = lastLineAt ? Math.max(0, Math.floor((Date.now() - lastLineAt) / 1000)) : null;
+        statusText.textContent = 'Running now · started ' + started +
+          (ago === null ? '' : ' · last step ' + ago + 's ago');
+      } else if (data.exists) {
+        statusText.textContent = 'Last run · ' + started;
+      }
+    }
+  }
+
+  function jobRuns() {
+    var panel = document.getElementById('job-panel');
+    return !!(panel && panel.getAttribute('data-running') === 'true');
+  }
+
+  function poll() {
+    var url = '/runs/live';
+    if (after !== null) {
+      url += '?after=' + encodeURIComponent(after) +
+        (run ? '&run=' + encodeURIComponent(run) : '');
+    }
+    fetch(url, { credentials: 'same-origin' }).then(function (r) { return r.json(); })
+      .then(function (d) {
+        render(d);
+        if (finalFetch) { return; }  // the stop fetch: rendered, done
+        if (d.running || jobRuns()) {
+          setTimeout(poll, 2000);
+        } else {
+          finalFetch = true;         // one more fetch for the last lines, then stop
+          setTimeout(poll, 0);
+        }
+      })
+      .catch(function () {
+        if (!finalFetch) { setTimeout(poll, 4000); }  // server may be restarting
+      });
+  }
+
+  poll();
+})();
+</script>
 {% endblock %}

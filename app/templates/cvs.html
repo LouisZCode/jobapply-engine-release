@@ -1,0 +1,308 @@
+{% extends "layout.html" %}
+{% import "_page_tabs.html" as page_tabs %}
+{% block title %}Profile — Job Apply{% endblock %}
+{% block main_class %} content-wide{% endblock %}
+{% block content %}
+{# PAGES-001 step 4 (owner plan 2026-12-10): the CVs tab IS the Profile group's
+   landing (GET /profile). The CV pool lives here as a row-list — title without
+   folder/.pdf, the default marked "Default", per-row Set as default + remove —
+   and the upload is this tab's add row. CV-001 Phase A (owner decision
+   2026-12-11) adds the CV creator: the "Create or update a CV" card below the
+   pool opens the editor (/profile/cv/edit) on a BLANK draft (owner 2026-12-11:
+   "Create a CV" / "Start a new CV" start empty — the preview shows grey
+   placeholders until you type), or on a draft copy of a CV that has a .cv.json
+   sidecar. Renaming a CV is inline (pencil / double-click; Enter saves, Escape
+   cancels). CV-001 Phase B (owner decision 2026-12-11): the "Pick a CV to
+   update" select lists EVERY pool CV — a sidecar CV updates in the editor as
+   before (POST /profile/cv/new); an uploaded PDF (no sidecar yet) is read into
+   data by THE saved AI: Update posts /profile/cv/import (the JS switches the
+   form's action per selection), the cv_import job panel below follows the read
+   ("Reading <title> with <provider>…"), and when it ends the page lands in the
+   editor on the new draft. No AI saved → the connect line stands in for the
+   read.
+
+   CV-001 owner round (2026-12-12): the pool card and a preview card sit side
+   by side on a wide window (.cv-browse) — a click on a row SELECTS it (the
+   row gets .cv-selected, the object's PDF swaps without a reload; a
+   double-click on the title still renames, the selection first is harmless).
+   The PDF is served read-only by GET /profile/cv/file?name=<pool filename>
+   (pool members only — no traversal). Narrow window: the preview drops below
+   the list. The banner and the create card keep the reading column width. #}
+<h1>Profile</h1>
+{{ page_tabs.row([
+  {"key": "cvs", "label": "CVs", "href": url_for('profile_page')},
+  {"key": "about", "label": "About you", "href": url_for('profile_about_page')},
+  {"key": "background", "label": "Background", "href": url_for('documents_page')},
+], subtab) }}
+
+{% if banner %}
+  <div class="banner {{ 'ok' if banner.ok else 'bad' }} cv-capped">
+    <span class="banner-line">{{ banner.message }}</span>
+    {% if banner.details %}
+    <details class="err-details"><summary>Details</summary><pre class="log">{{ banner.details }}</pre></details>
+    {% endif %}
+  </div>
+{% endif %}
+
+<div class="cv-browse">
+<div class="card">
+  <h2>Your CVs</h2>
+  {% if cvs %}
+  <div class="row-list" id="cv-container" style="--cols: minmax(0, 1fr) 150px 30px"
+       data-file-url="{{ url_for('profile_cv_file') }}">
+    <div class="row-list-head"><span>CV</span><span></span><span></span></div>
+    {% for cv in cvs %}
+    <div class="row-list-row{{ ' cv-selected' if cv.filename == preview_name else '' }}" data-filename="{{ cv.filename }}" data-title="{{ cv.title }}" tabindex="0">
+      <span class="cv-title-cell">
+        <span class="cv-title" title="{{ cv.title }}">{{ cv.title }}</span>
+        <button type="button" class="btn small ghost cv-rename-btn" aria-label="Rename {{ cv.title }}" data-rename>
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M8.1 1.7l2.2 2.2-6.4 6.4-2.9.7.7-2.9 6.4-6.4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        </button>
+      </span>
+      <span class="cv-default-cell">
+        {% if cv.is_default %}
+        <span class="row-pill ok">Default</span>
+        {% else %}
+        <form method="post" action="{{ url_for('documents_cv_use_default') }}">
+          <input type="hidden" name="filename" value="{{ cv.filename }}">
+          <input type="hidden" name="back" value="cvs">
+          <button type="submit" class="btn small ghost">Set as default</button>
+        </form>
+        {% endif %}
+      </span>
+      <form method="post" action="{{ url_for('profile_cv_remove') }}" class="cv-remove-form">
+        <input type="hidden" name="filename" value="{{ cv.filename }}">
+        <button type="submit" class="btn small ghost row-list-remove" aria-label="Remove {{ cv.title }}">
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {# The upload row: the pool's ONE upload form (also the empty state's first choice). #}
+  <div class="cv-upload-row">
+    <form method="post" action="{{ url_for('profile_cv_upload') }}" enctype="multipart/form-data" class="cv-upload-form">
+      <div class="cv-upload-fields">
+        <label for="cv_pdf">{{ 'Add a CV (PDF)' if cvs else 'Your CV (PDF)' }}</label>
+        <input type="file" id="cv_pdf" name="cv_pdf" accept="application/pdf">
+        <button type="submit" class="btn {{ 'small secondary' if cvs else '' }}">{{ 'Upload a CV' if cvs else 'Upload my CV' }}</button>
+      </div>
+    </form>
+    {% if not cvs %}
+    <div class="cv-choice">
+      <form method="post" action="{{ url_for('profile_cv_new') }}">
+        <button type="submit" class="btn secondary">Create a CV</button>
+      </form>
+      <p class="note">It starts blank — type into the editor; nothing is saved until you save.</p>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+{% if cvs %}
+{# The preview column: the SELECTED CV's PDF, served read-only by
+   /profile/cv/file (pool members only). A click on a row swaps the object's
+   data — no reload; if the browser cannot show PDFs, the plain line inside
+   the object stands in for it. Sticky like the editor's paper column, so the
+   preview stays in view while a long list scrolls. #}
+<div class="card cv-preview-panel" id="cv-preview-panel">
+  <div class="row-list-head cv-preview-head"><span>Preview</span><span id="cv-preview-title">{{ cvs[0].title }}</span></div>
+  <object id="cv-preview-object" class="cv-preview-object"
+          data="{{ url_for('profile_cv_file') }}?name={{ preview_name }}"
+          type="application/pdf" aria-label="Preview of the selected CV">
+    <p class="note">The preview can't be shown here — pick the CV with Update to open it.</p>
+  </object>
+</div>
+{% endif %}
+</div>{# /.cv-browse #}
+
+{# CV-001 Phase B: the creator. The select lists EVERY pool CV (server-rendered
+   data-needs-import marks the sidecar-less ones; the JS below swaps the form's
+   action per selection). THE saved AI does the reading — ONEAI-001, no picker:
+   the card names it with the ONE _ai_badge mapping, or shows the plain connect
+   line when nothing is saved. #}
+<div class="card cv-create-card cv-capped">
+  <h2>Create or update a CV</h2>
+  {% if cvs %}
+  <form method="post" action="{{ url_for('profile_cv_new') }}" class="cv-update-row"
+        id="cv-update-form"
+        data-new-url="{{ url_for('profile_cv_new') }}"
+        {% if ai_badge %}data-import-url="{{ url_for('profile_cv_import') }}"{% endif %}>
+    <label for="cv_source">Pick a CV to update</label>
+    <select id="cv_source" name="source">
+      {% for cv in cvs %}
+      <option value="{{ cv.filename }}"{% if not cv.editable %} data-needs-import="1"{% endif %}>{{ cv.title }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn small">Update</button>
+  </form>
+  <p class="note cv-ai-line">
+    {% if ai_badge %}
+    <span class="run-detail"><img src="{{ url_for('static', path='logos/' ~ ai_badge.logo) }}?v={{ static_version }}" alt="" width="18" height="18" class="{{ ai_badge.logo_class }}">Reads with {{ ai_badge.name }}</span>
+    {% else %}
+    <a href="{{ url_for('connections') }}#intelligence">Connect an AI first</a> — it helps with everything else.
+    {% endif %}
+  </p>
+  {% endif %}
+  {% if cvs %}
+  <div class="cv-new-row">
+    <form method="post" action="{{ url_for('profile_cv_new') }}">
+      <button type="submit" class="btn secondary">Start a new CV</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% set panel_names = ['cv_import', 'cv_sync'] %}
+  {% set panel_back = 'cvs' %}
+  {% include "_job_panel.html" %}
+</div>
+
+{% if cv_sync_prompt %}
+{# CVSYNC-001 (owner approved 2026-12-13): the after-save pop-up — a
+   server-rendered modal (plain forms, no JS needed), flashed once by a
+   COUNTED save: the editor's Save as PDF (the Ask-the-AI flow's destination
+   too) or a cv_import read of THE profile's own CV (exact file name or
+   version family). "Not now" clears it; "Yes, show me" starts the ONE
+   cv_sync job whose proposals the review page lists for per-row accept. #}
+<div class="cv-sync-backdrop" role="dialog" aria-modal="true" aria-labelledby="cv-sync-title">
+  <div class="card cv-sync-pop">
+    <h2 id="cv-sync-title">You changed your CV.</h2>
+    <p>Update your profile and answers so they match?</p>
+    <p class="note">This checks {{ cv_sync_prompt.title }} — the CV your profile uses. The AI proposes changes; you accept each one before anything is written.</p>
+    <div class="actions-row">
+      <form method="post" action="{{ url_for('profile_cv_sync_start') }}">
+        <input type="hidden" name="filename" value="{{ cv_sync_prompt.filename }}">
+        {# autofocus: the modal renders with the save's redirect, so focus lands
+           on the one primary action — the keyboard answer is one Enter away. #}
+        <button type="submit" class="btn" autofocus>Yes, show me</button>
+      </form>
+      <form method="post" action="{{ url_for('profile_cv_sync_dismiss') }}">
+        <button type="submit" class="btn ghost">Not now</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<template id="cv-rename-template">
+  <span class="cv-rename">
+    <input type="text" class="cv-rename-input" value="" aria-label="New name for this CV" autocomplete="off">
+    <button type="button" class="btn small ghost" data-rename-save>Save</button>
+    <button type="button" class="btn small ghost" data-rename-cancel>Cancel</button>
+    <span class="cv-rename-error" aria-live="polite"></span>
+  </span>
+</template>
+
+<script>
+// Inline rename (CV-001): click the pencil or double-click the title — the
+// title becomes an input with Save/Cancel; Enter saves, Escape cancels.
+(function () {
+  var container = document.getElementById('cv-container');
+  if (!container) return;
+
+  function beginRename(row) {
+    if (row.querySelector('.cv-rename')) return;
+    var titleEl = row.querySelector('.cv-title');
+    if (!titleEl) return;
+    var filename = row.getAttribute('data-filename') || '';
+    var parts = document.getElementById('cv-rename-template').content.cloneNode(true);
+    var input = parts.querySelector('.cv-rename-input');
+    input.value = titleEl.textContent.trim();
+    titleEl.replaceWith(parts);
+    var wrap = row.querySelector('.cv-rename');
+    var errorEl = wrap.querySelector('.cv-rename-error');
+
+    function close() { wrap.remove(); location.reload(); }
+    function cancel() { wrap.before(titleEl); wrap.remove(); }
+    function save() {
+      var fd = new FormData();
+      fd.append('filename', filename);
+      fd.append('new_title', input.value);
+      fetch('{{ url_for("profile_cv_rename") }}', { method: 'POST', body: fd })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.ok) { close(); }
+          else { errorEl.textContent = (d && d.message) || 'That name cannot be used.'; }
+        })
+        .catch(function () { errorEl.textContent = 'That name cannot be used.'; });
+    }
+    wrap.querySelector('[data-rename-save]').addEventListener('click', save);
+    wrap.querySelector('[data-rename-cancel]').addEventListener('click', cancel);
+    input.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); save(); }
+      if (ev.key === 'Escape') { ev.preventDefault(); cancel(); }
+    });
+    input.focus();
+    input.select();
+  }
+
+  container.addEventListener('click', function (ev) {
+    var btn = ev.target.closest('[data-rename]');
+    if (btn) beginRename(btn.closest('.row-list-row'));
+  });
+  container.addEventListener('dblclick', function (ev) {
+    var title = ev.target.closest('.cv-title');
+    if (title) beginRename(title.closest('.row-list-row'));
+  });
+})();
+
+// Owner round 2026-12-12: a single click on a row SELECTS it — the row is
+// marked .cv-selected and the preview column swaps to that CV's PDF (the
+// object's data attribute; no reload). Clicks on the row's own controls
+// (rename pencil, Set as default, remove) never select; a double-click on the
+// title still renames, with the harmless selection first. Enter or Space on a
+// focused row selects it too (rows carry tabindex="0").
+(function () {
+  var container = document.getElementById('cv-container');
+  var obj = document.getElementById('cv-preview-object');
+  if (!container || !obj) return;
+  var fileUrl = container.getAttribute('data-file-url') || '';
+  var titleEl = document.getElementById('cv-preview-title');
+  function select(row) {
+    var rows = container.querySelectorAll('.row-list-row');
+    for (var i = 0; i < rows.length; i++) rows[i].classList.remove('cv-selected');
+    row.classList.add('cv-selected');
+    var name = row.getAttribute('data-filename') || '';
+    obj.setAttribute('data', fileUrl + '?name=' + encodeURIComponent(name));
+    if (titleEl) titleEl.textContent = row.getAttribute('data-title') || name;
+  }
+  container.addEventListener('click', function (ev) {
+    if (ev.target.closest('button, a, input, select, label, form')) return;
+    var row = ev.target.closest('.row-list-row');
+    if (row && !row.classList.contains('cv-selected')) select(row);
+  });
+  container.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    var row = ev.target.closest('.row-list-row');
+    if (!row || ev.target !== row) return;
+    ev.preventDefault();
+    select(row);
+  });
+})();
+
+// CV-001 Phase B: the Update form posts to the editor route for a sidecar CV
+// and to /profile/cv/import for an uploaded PDF (server-rendered truth: the
+// option's data-needs-import + the form's data-import-url, present only when
+// an AI is saved). Without JS the editor route delegates to the same import
+// starter, so the form still works.
+(function () {
+  var form = document.getElementById('cv-update-form');
+  var select = document.getElementById('cv_source');
+  if (!form || !select) return;
+  function syncAction() {
+    var opt = select.options[select.selectedIndex];
+    if (!opt) return;
+    var importUrl = form.getAttribute('data-import-url');
+    if (opt.hasAttribute('data-needs-import') && importUrl) {
+      form.setAttribute('action', importUrl);
+    } else {
+      form.setAttribute('action', form.getAttribute('data-new-url'));
+    }
+  }
+  select.addEventListener('change', syncAction);
+  syncAction();
+})();
+</script>
+{% endblock %}

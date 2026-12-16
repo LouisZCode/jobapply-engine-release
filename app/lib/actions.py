@@ -18,6 +18,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -387,19 +388,21 @@ def _kill_proc_group(proc, grace_s=5.0):
         proc.stderr.close()
 
 
-def probe_intelligence(worker, model, timeout=PROBE_TIMEOUT_S):
-    """BRAIN-003: ONE real call through the run's own path —
-    `bash worker_lib.sh probe <worker> <model>` — the same probe the routine runs
-    before every round. Returns {ok, rc, line}: ok iff the probe exited 0; line is the
-    probe's one `[probe] …` report (or a FAILED line assembled here on a timeout, a
-    crash or a missing script). Never returns stdout, stderr or the environment — only
-    that one line, with every stored key value scrubbed to <key> and cut to 300 chars
-    (defense in depth: worker_lib.sh scrubs its own line too)."""
+def _worker_lib_probe(subcmd, tag, worker, model, timeout, stub_label, stub_line):
+    """The shared core of the two worker_lib.sh real-call probes (BRAIN-003's `probe`
+    and SYSCHECK-001's `probe-tools`): ONE call, the run's own path, a 120 s
+    process-group cap (this Mac has no `timeout` — the app-side cap below is the only
+    one) and a private TMPDIR this function deletes (a killed bash cannot clean its own
+    mktemp files). Returns {ok, rc, line}: ok iff the probe exited 0; line is the one
+    `<tag> …` stdout report (or a FAILED line assembled here on a timeout, a crash or a
+    missing script). Never returns stdout, stderr or the environment — only that one
+    line, with every stored key value scrubbed to <key> and cut to 300 chars (defense
+    in depth: worker_lib.sh scrubs its own lines too)."""
     if test_mode():
         return dict(
-            _stub("intelligence probe", "bash worker_lib.sh probe <worker> <model>"),
+            _stub(stub_label, "bash worker_lib.sh {} <worker> <model>".format(subcmd)),
             rc=0,
-            line="[probe] {}/{} answered: ok — APP_TEST stub (nothing was called)".format(worker, model),
+            line=stub_line.format(worker, model),
         )
 
     # The same PATH app/run_app.sh gives the server (pi and claude install into
@@ -419,39 +422,39 @@ def probe_intelligence(worker, model, timeout=PROBE_TIMEOUT_S):
     try:
         try:
             proc = subprocess.Popen(
-                ["bash", paths.WORKER_LIB_SH, "probe", worker, model],
+                ["bash", paths.WORKER_LIB_SH, subcmd, worker, model],
                 cwd=paths.REPO_ROOT,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, errors="replace", env=env, start_new_session=True,
             )
         except OSError as exc:
             return {"ok": False, "rc": None,
-                    "line": "[probe] FAILED ({}/{}): could not start the probe — {}".format(
-                        worker, model, exc)}
+                    "line": "{} FAILED ({}/{}): could not start the probe — {}".format(
+                        tag, worker, model, exc)}
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill_proc_group(proc)
             return {"ok": False, "rc": None,
-                    "line": "[probe] FAILED ({}/{}): timed out after {}s".format(
-                        worker, model, timeout)}
+                    "line": "{} FAILED ({}/{}): timed out after {}s".format(
+                        tag, worker, model, timeout)}
         rc = proc.returncode
 
         line = None
         for raw in (out or "").splitlines():
             stripped = raw.strip()
-            if stripped.startswith("[probe] "):
+            if stripped.startswith(tag + " "):
                 line = stripped
         if line is None:
-            # No [probe] line (rc 64, a crash, a missing script): the failure reason is the
+            # No <tag> line (rc 64, a crash, a missing script): the failure reason is the
             # last stderr line that is neither empty nor the keys-loaded notice.
             reason = ""
             for raw in (err or "").splitlines():
                 stripped = raw.strip()
                 if stripped and not stripped.startswith("[worker_lib] keys loaded"):
                     reason = stripped
-            line = "[probe] FAILED ({}/{}): {}".format(
-                worker, model, reason[:200] if reason else "exit code {}".format(rc))
+            line = "{} FAILED ({}/{}): {}".format(
+                tag, worker, model, reason[:200] if reason else "exit code {}".format(rc))
 
         # Defense in depth: the stored key VALUES never come back, even if the library's
         # own scrub ever regresses (keys imported here to keep the module import-cycle-free).
@@ -463,6 +466,137 @@ def probe_intelligence(worker, model, timeout=PROBE_TIMEOUT_S):
         return {"ok": rc == 0, "rc": rc, "line": line[:300]}
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def probe_intelligence(worker, model, timeout=PROBE_TIMEOUT_S):
+    """BRAIN-003: ONE real call through the run's own path —
+    `bash worker_lib.sh probe <worker> <model>` — the same probe the routine runs
+    before every round. Returns {ok, rc, line}; see _worker_lib_probe for the exact
+    contract and the APP_TEST stub."""
+    return _worker_lib_probe(
+        "probe", "[probe]", worker, model, timeout,
+        "intelligence probe",
+        "[probe] {}/{} answered: ok — APP_TEST stub (nothing was called)",
+    )
+
+
+def probe_tools(worker, model, timeout=PROBE_TIMEOUT_S):
+    """SYSCHECK-001 (owner decision 2026-12-03): whether the chosen brain SEES the MCP
+    tools a round needs — `bash worker_lib.sh probe-tools <worker> <model>`, ONE real
+    call, run ONLY right after a connection's key test answered (never speculatively,
+    never on app open). Same 120 s process-group cap / private TMPDIR as
+    probe_intelligence; JOBAPPLY_DATA and JOBAPPLY_CDP_PORT are exported like a round.
+    Returns {ok, rc, line}: rc 0 "[probe-tools] <worker>/<model> sees the tools: ok
+    (browser <n>, database <m>)", rc 1/65 a FAILED line naming the missing tools or the
+    harness failure, rc 64 refused — the app-side wording matches on every path."""
+    return _worker_lib_probe(
+        "probe-tools", "[probe-tools]", worker, model, timeout,
+        "tools probe",
+        "[probe-tools] {}/{} sees the tools: ok (browser 5, database 6) — APP_TEST stub (nothing was called)",
+    )
+
+
+# SYSCHECK-001: the engine's own answer is bounded by its --timeout (3–15 s once
+# npx/uvx have their caches; the FIRST run on a new Mac can download and take longer,
+# hence 90 — the contract's recommendation); this hard cap kills the whole group if
+# the script itself ever hangs past it.
+SYSCHECK_TIMEOUT_S = 90
+
+
+def system_check(timeout=SYSCHECK_TIMEOUT_S):
+    """SYSCHECK-001: run the engine's own health answer —
+    `python3 claude_applicator/system_check.py --timeout <n>` with JOBAPPLY_DATA in the
+    environment. The script ALWAYS exits 0 and prints ONE JSON object on stdout:
+    {"at": <ISO local>, "ok": bool, "checks": [{id, ok, detail} …]} — judge only that
+    line (read-only: the database is opened mode=ro, the MCP servers get a private
+    temp dir). Returns that payload plus "rc" (and "stub": True for the APP_TEST
+    stub); when no JSON line comes back at all, a contract-shaped FAILURE with an
+    "error" reason instead. Never raises, never blocks a request (the caller runs it
+    in a background thread).
+
+    APP_TEST: a labeled stub — UNLESS both JOBAPPLY_SYSCHECK_*_CMD overrides are set
+    (they point the two server probes at fake MCP servers, exactly how the engine-side
+    tests run it), in which case the real script runs with no network beyond what the
+    fakes need."""
+    if test_mode() and not (
+        os.environ.get("JOBAPPLY_SYSCHECK_PLAYWRIGHT_CMD")
+        and os.environ.get("JOBAPPLY_SYSCHECK_SQLITE_CMD")
+    ):
+        import datetime
+        print("[APP_TEST] skipped: system check — would run: python3 system_check.py --timeout {}".format(timeout))
+        checks = [
+            {"id": cid, "ok": True, "detail": "ok — APP_TEST stub (nothing was run)"}
+            for cid in ("database", "browser_tool", "database_tool")
+        ]
+        return {
+            "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "ok": True,
+            "checks": checks,
+            "stub": True,
+            "rc": None,
+        }
+
+    import datetime
+    env = dict(os.environ)
+    env["PATH"] = ":".join(part for part in (
+        os.path.join(os.path.expanduser("~"), ".local", "bin"),
+        "/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", ""),
+    ) if part)
+    cmd = [sys.executable, os.path.join(paths.ENGINE_DIR, "system_check.py"),
+           "--timeout", str(timeout)]
+    hard_cap = timeout + 30  # the script bounds its own checks; this bounds the script
+    rc = None
+    out = err = ""
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=paths.REPO_ROOT,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, errors="replace", env=env, start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(timeout=hard_cap)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            _kill_proc_group(proc)
+            rc = None
+            err = "system_check.py did not finish within {}s".format(hard_cap)
+    except OSError as exc:
+        err = "could not start system_check.py — {}".format(exc)
+    finally:
+        if proc is not None and proc.stdout is not None:
+            proc.stdout.close()
+        if proc is not None and proc.stderr is not None:
+            proc.stderr.close()
+
+    # The contract: judge only the ONE stdout JSON line (exit code is always 0).
+    payload = None
+    for raw in reversed((out or "").splitlines()):
+        stripped = raw.strip()
+        if stripped.startswith("{"):
+            try:
+                candidate = json.loads(stripped)
+            except ValueError:
+                continue
+            if isinstance(candidate, dict) and "at" in candidate and "checks" in candidate:
+                payload = candidate
+                break
+    if payload is not None:
+        payload["rc"] = rc
+        return payload
+
+    reason = ""
+    for raw in (err or "").splitlines():
+        stripped = raw.strip()
+        if stripped:
+            reason = stripped
+    return {
+        "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "ok": False,
+        "checks": [],
+        "rc": rc,
+        "error": (reason or "system_check.py printed no result")[:200],
+    }
 
 
 def open_terminal_for_claude_login():
@@ -770,43 +904,19 @@ def schedule_agent_state():
     }
 
 
-def schedule_toggle(enabled):
-    """Pause/resume the DAILY RUN (the jobapply agent) without uninstalling it:
-    bootstrap = resume, bootout = pause. The health watchdog stays as it is —
-    it should keep watching (a paused pipeline that silently rots is exactly
-    what RB-1 exists to catch). Idempotent both ways."""
-    agent = "jobapply"
-    label = _launchd_label(agent)
-    dest = os.path.join(paths.LAUNCH_AGENTS_DIR, label + ".plist")
-    if test_mode():
-        state.update_state(schedule_loaded_jobapply=bool(enabled))
-        return _stub(
-            "launchctl {}".format("bootstrap" if enabled else "bootout"),
-            "launchctl {} gui/$UID/{}".format("bootstrap" if enabled else "bootout", label),
-        )
-    if not _agent_installed(agent):
-        other = os.path.isfile(os.path.join(paths.LAUNCH_AGENTS_DIR, _launchd_label(agent) + ".plist"))
-        return {
-            "ok": False, "stdout": "", "stderr": "",
-            "message": (
-                "A schedule named {} exists on this Mac but belongs to a DIFFERENT copy of "
-                "the pipeline (not {}). This app won't touch it — remove it manually first if "
-                "you really mean to.".format(_launchd_label(agent), paths.REPO_ROOT)
-            ) if other else
-            "The daily schedule isn't installed yet — save & install it below first.",
-        }
-    uid = str(os.getuid())
-    if enabled:
-        # bootout first (ignore rc — fine if it wasn't loaded), then bootstrap.
-        _run(["launchctl", "bootout", "gui/{}/{}".format(uid, label)], timeout=15)
-        res = _run(["launchctl", "bootstrap", "gui/{}".format(uid), dest], timeout=15)
-    else:
-        res = _run(["launchctl", "bootout", "gui/{}/{}".format(uid, label)], timeout=15)
-        res = {"ok": True, "stdout": res.get("stdout") or "", "stderr": res.get("stderr") or "",
-               "message": "Daily run paused — the schedule stays installed, just switched off."}
-    state.update_state(schedule_loaded_jobapply=bool(enabled) and bool(res.get("ok")))
-    return {"ok": bool(res.get("ok")), "stdout": (res.get("stdout") or "") + (res.get("message") or ""),
-            "stderr": res.get("stderr") or "", "message": res.get("message") or ""}
+def mail_steps_on():
+    """MAILRUN-001: True only when run_config.txt has `MAIL_STEPS: on` (any case). A
+    missing file, a missing line or any other value is off — the same rule
+    run_scheduled.sh and check_health.sh apply (they read the first MAIL_STEPS line)."""
+    try:
+        with open(paths.RUN_CONFIG, encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"^MAIL_STEPS:\s*(\S*)", line)
+                if m:
+                    return m.group(1).lower() == "on"
+    except OSError:
+        pass
+    return False
 
 
 def health_snapshot():
@@ -845,8 +955,10 @@ def health_snapshot():
 
     apply_ok_day = (apply_e.get("last_ok_end") or "")[:10]
     sweep_age = age_hh(sweep_e.get("last_ok_end"))
+    mail_on = mail_steps_on()   # MAILRUN-001: off = no mail check is expected, so none is "stale"
     return {
         "exists": bool(data),
+        "mail_steps": mail_on,
         "apply": {
             "ok_today": apply_ok_day == today,
             "last_ok_end": apply_e.get("last_ok_end") or "",
@@ -856,7 +968,310 @@ def health_snapshot():
         },
         "sweep": {
             "last_ok_end": sweep_e.get("last_ok_end") or "",
-            "stale": sweep_age is None or sweep_age > 26,
+            "stale": mail_on and (sweep_age is None or sweep_age > 26),
             "age_hours": sweep_age,
         },
+    }
+
+
+# ------------------------------------------------------------------------------
+# PAGES-001 step 2 (owner plan, 2026-12-10): the rebuilt Schedule page's checks and
+# tests — the Gmail reader status + ONE read-only Gmail test call (5.2, MAIL-001),
+# the writer test (5.3, WRITER-001 d / ONEAI-001), and the real "off" switch behind
+# the status card (5.1). The reader check mirrors the round's own guard
+# (run_scheduled.sh's MAIL_READY); both tests are ONE bounded call each and report
+# only ok / a short reason — never tokens, addresses or subjects.
+# ------------------------------------------------------------------------------
+
+GMAIL_TEST_TIMEOUT_S = 30   # the cap for the one read-only Gmail call
+WRITER_TEST_TIMEOUT_S = 300  # write.sh bounds its own model call at 180 s + the polish pass
+
+WRITER_TEST_QUESTION = "Introduce yourself in two or three sentences for a job application."
+WRITER_TEST_JD = (
+    "About the role\n"
+    "We are looking for a project coordinator to keep small teams on schedule. "
+    "The work means tracking tasks, writing short updates, and preparing simple "
+    "reports. Two to four years of experience with project work is helpful, and "
+    "clear written English matters more than any specific tool."
+)
+
+
+def _reader_dir():
+    """The inbox reader the ROUND reads: the checkout's claude_applicator/inbox_reader
+    (run_scheduled.sh's "$DIR/inbox_reader"). Per-user tokens reach it through the
+    bind_user symlinks; the venv is per-checkout, not per-user (MAIL-001: it is
+    missing in this repo until setup creates it)."""
+    return os.path.join(paths.ENGINE_DIR, "inbox_reader")
+
+
+def gmail_reader_status():
+    """'Email reader ready' (Schedule 5.2): the same test the round's mail steps use
+    before sweeping (run_scheduled.sh's MAIL_READY guard) — the reader's own python
+    venv exists and runs AND the modify token is in place — plus the import its
+    first real call needs (googleapiclient). Read-only, local, no browser, no
+    network. Returns {ready, reason}: reason "" when ready, else a short tag
+    (missing_env / missing_token / broken_import) the page turns into one red line."""
+    inbox = _reader_dir()
+    venv_py = os.path.join(inbox, ".venv", "bin", "python")
+    if not (os.path.isfile(venv_py) and os.access(venv_py, os.X_OK)):
+        return {"ready": False, "reason": "missing_env"}
+    if not os.path.isfile(os.path.join(inbox, "token_modify.json")):
+        return {"ready": False, "reason": "missing_token"}
+    res = _run([venv_py, "-c", "import googleapiclient.discovery"], timeout=30)
+    if not res["ok"]:
+        return {"ready": False, "reason": "broken_import"}
+    return {"ready": True, "reason": ""}
+
+
+READER_INSTALL_TIMEOUT_S = 180  # install_reader.sh: ~5 s fresh, more on a slow pipe
+
+
+def install_mail_reader():
+    """Install the email reader's Python environment (Schedule's Gmail setup, MAIL-001):
+    `bash claude_applicator/inbox_reader/install_reader.sh`. The script is idempotent
+    (an existing env that imports the Gmail client is left alone, ~0 s), creates
+    inbox_reader/.venv from the pinned requirements.txt and prints progress on stderr
+    with ONE last stdout line: "[reader] ready (<python version>)" rc 0, or
+    "[reader] FAILED: <short reason>" rc 1. Returns {ok, line} — line is that ONE
+    stdout line (a short failure reason when it failed). APP_TEST: a labeled stub,
+    nothing is installed."""
+    if test_mode():
+        result = _stub("email reader install",
+                       "bash claude_applicator/inbox_reader/install_reader.sh")
+        result["line"] = "[reader] ready (APP_TEST stub)"
+        return result
+    res = _run(["bash", os.path.join(paths.ENGINE_DIR, "inbox_reader", "install_reader.sh")],
+               timeout=READER_INSTALL_TIMEOUT_S)
+    line = ""
+    for raw in reversed((res["stdout"] or "").splitlines()):
+        stripped = raw.strip()
+        if stripped:
+            line = stripped
+            break
+    ok = bool(res["ok"]) and line.startswith("[reader] ready")
+    if not line:
+        line = "the installer gave no answer (exit code {})".format(res["returncode"])
+    return {"ok": ok, "line": line.replace("[reader] FAILED: ", "")[:200]}
+
+
+def gmail_test():
+    """ONE read-only Gmail call through the reader's own python (Schedule 5.2): build
+    the service from the cached read-only token (gmail_auth.get_service —
+    allow_consent=False, it NEVER opens a browser), list the labels AND read the
+    connected account's own address with the same process's ONE
+    users().getProfile(userId="me") call — so the page can show WHICH Gmail is
+    connected and compare it with the profile's identity.email_external (owner,
+    step-2 second follow-up: "how did it know it was my Gmail?"). Returns
+    {ok, reason, address} — address "" when unknown. The address exists only in this
+    dict and app_state (it is shown only on the user's own page) — never in activity
+    or stdout logs; no tokens, no subjects. APP_TEST: a labeled stub, no call."""
+    if test_mode():
+        result = _stub("gmail read-only test", "inbox_reader/.venv/bin/python -c '<list the labels>'")
+        result["reason"] = ""
+        result["address"] = ""
+        return result
+    inbox = _reader_dir()
+    venv_py = os.path.join(inbox, ".venv", "bin", "python")
+    reader = gmail_reader_status()
+    if not reader["ready"]:
+        reasons = {
+            "missing_env": "the reader is not installed on this Mac",
+            "missing_token": "the reader has no Gmail token — reconnect Gmail",
+            "broken_import": "the reader's Python packages are missing",
+        }
+        return {"ok": False, "stub": False,
+                "reason": reasons.get(reader["reason"], reader["reason"])}
+    script = (
+        "import sys; sys.path.insert(0, {!r}); "
+        "from gmail_auth import get_service, SCOPES_READONLY; "
+        "svc = get_service(scopes=SCOPES_READONLY); "
+        "svc.users().labels().list(userId='me').execute(); "
+        "profile = svc.users().getProfile(userId='me').execute(); "
+        "print('GMAIL_TEST_OK ' + str(profile.get('emailAddress', '')))"
+    ).format(inbox)
+    res = _run([venv_py, "-c", script], timeout=GMAIL_TEST_TIMEOUT_S)
+    if res["ok"]:
+        address = ""
+        for raw in (res["stdout"] or "").splitlines():
+            stripped = raw.strip()
+            if stripped.startswith("GMAIL_TEST_OK"):
+                address = stripped[len("GMAIL_TEST_OK"):].strip()
+                break
+        return {"ok": True, "stub": False, "reason": "", "address": address[:200]}
+    reason = ""
+    for raw in (res["stderr"] or "").splitlines():
+        stripped = raw.strip()
+        if stripped:
+            reason = stripped
+    return {"ok": False, "stub": False, "address": "",
+            "reason": (reason or "exit code {}".format(res["returncode"]))[:140]}
+
+
+def writer_test():
+    """ONE real writer call (Schedule 5.3 / WRITER-001 d): write.sh answers one short
+    generic question, grounded in the user's own QA bank, so the page can prove the
+    writer works before a round needs it. Same call shape as a round's: a temp job
+    description file, the user's data root, the SAVED worker/model (write.sh reads
+    run_config.txt fresh through worker_lib's text_worker). stdout is ONE JSON
+    envelope {status: answered|skip|error, answer?, reason?, model?} (exit 0/2/1);
+    this returns {ok, status, answer, reason, model}. APP_TEST: a labeled stub, no
+    call."""
+    if test_mode():
+        result = _stub(
+            "writer test",
+            "bash claude_applicator/writer/write.sh --type question --question '...' "
+            "--jd-file <temp> --company 'Writer test' --title <profile title>",
+        )
+        result.update({"status": "answered",
+                       "answer": "The writer answered here — APP_TEST stub (nothing was called).",
+                       "reason": "", "model": "stub/zai/glm-5.3-flash"})
+        return result
+    if not paths.DATA_ROOT:
+        return {"ok": False, "status": "error", "answer": "", "reason": "no user is logged in",
+                "model": ""}
+    from . import profile_io  # lazy — actions must stay import-cycle-free
+    profile = profile_io.load_profile() or {}
+    titles = ((profile.get("job_search") or {}).get("titles")) or []
+    title = next((str(t).strip() for t in titles if str(t).strip()), "") or "General application"
+    fd, jd_path = tempfile.mkstemp(prefix="jobapply-writer-test-jd.", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(WRITER_TEST_JD)
+        # The same PATH app/run_app.sh gives the server (pi and claude install into
+        # ~/.local/bin, which a bare env does not inherit reliably).
+        env = dict(os.environ)
+        env["PATH"] = ":".join(part for part in (
+            os.path.join(os.path.expanduser("~"), ".local", "bin"),
+            "/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", ""),
+        ) if part)
+        res = _run(
+            ["bash", os.path.join(paths.ENGINE_DIR, "writer", "write.sh"),
+             "--type", "question", "--question", WRITER_TEST_QUESTION,
+             "--jd-file", jd_path, "--company", "Writer test", "--title", title],
+            timeout=WRITER_TEST_TIMEOUT_S, env=env,
+        )
+    finally:
+        try:
+            os.unlink(jd_path)
+        except OSError:
+            pass
+    envelope = None
+    for raw in reversed((res["stdout"] or "").splitlines()):
+        stripped = raw.strip()
+        if stripped.startswith("{"):
+            try:
+                candidate = json.loads(stripped)
+            except ValueError:
+                continue
+            if isinstance(candidate, dict) and "status" in candidate:
+                envelope = candidate
+                break
+    if envelope is None:
+        reason = ""
+        for raw in (res["stderr"] or "").splitlines():
+            stripped = raw.strip()
+            if stripped:
+                reason = stripped
+        return {"ok": False, "status": "error", "answer": "", "model": "",
+                "reason": (reason or "write.sh printed no result (exit code {})".format(
+                    res["returncode"]))[:200]}
+    status = str(envelope.get("status") or "error")
+    return {
+        "ok": status == "answered",
+        "status": status,
+        "answer": str(envelope.get("answer") or ""),
+        "reason": str(envelope.get("reason") or "")[:300],
+        "model": str(envelope.get("model") or ""),
+    }
+
+
+def _plist_belongs_to_this_user(dest):
+    """True when the plist at `dest` is this user's schedule file: it names this
+    checkout's repo root, OR (per-user plists) its environment block carries this
+    user's name and this user's data root. A schedule rendered by another checkout
+    (the dev repo) for the SAME user and data root is still this user's — it fires
+    against this user's data — so "Turn off" must be able to remove it. A plist of
+    another data root stays foreign and is never touched."""
+    try:
+        with open(dest, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return False
+    if paths.REPO_ROOT.encode("utf-8") in raw:
+        return True
+    user = os.environ.get("JOBAPPLY_USER") or None
+    if not user or not paths.DATA_ROOT:
+        return False
+    try:
+        import plistlib
+        env = (plistlib.loads(raw).get("EnvironmentVariables") or {})
+    except Exception:
+        return False
+    return (env.get("JOBAPPLY_USER") == user
+            and os.path.realpath(str(env.get("JOBAPPLY_DATA") or "/nonexistent"))
+            == os.path.realpath(paths.DATA_ROOT))
+
+
+def uninstall_schedule():
+    """The Schedule page's "Turn off" (5.1): boot BOTH of this user's agents (the daily
+    round and the health check) out of launchd and remove their plists from
+    ~/Library/LaunchAgents — the full off switch; afterwards no job and no plist of
+    this user is left (the health check alone would alert falsely every day). Safe to
+    repeat: an agent that is already gone is not an error, and a plist that is missing
+    still gets a bootout of its label (an orphaned loaded job). The foreign-plist
+    guard: a plist that belongs to neither this checkout nor this user's data root
+    (see `_plist_belongs_to_this_user`) is NOT touched — that step fails with a plain
+    sentence and the saved flags stay as they were, so the page never claims "off"
+    while a job is still scheduled. APP_TEST: a labeled stub that only clears the
+    persisted flags — nothing outside the repo's files."""
+    steps = []
+    ok = True
+    if not test_mode():
+        uid = str(os.getuid())
+        for agent in ("jobhealth", "jobapply"):
+            label = _launchd_label(agent)
+            dest = os.path.join(paths.LAUNCH_AGENTS_DIR, label + ".plist")
+            present = os.path.isfile(dest)
+            if present and not _plist_belongs_to_this_user(dest):
+                steps.append(
+                    "REFUSED {} — this plist belongs to a different copy of the pipeline "
+                    "or another user's data (not {}). Not touching it. To remove it "
+                    "yourself: launchctl bootout gui/{}/{} && rm {}".format(
+                        label, paths.REPO_ROOT, uid, label, dest))
+                ok = False
+                continue
+            bootout = _run(["launchctl", "bootout", "gui/{}/{}".format(uid, label)], timeout=15)
+            steps.append("launchctl bootout {} : rc={}".format(label, bootout["returncode"]))
+            # An answer of "not found" (113) after the bootout = gone. Anything else = the
+            # job may still be scheduled: stop this step and keep its plist for a retry.
+            still = _run(["launchctl", "print", "gui/{}/{}".format(uid, label)], timeout=10)
+            if still["returncode"] != 113:
+                steps.append("STILL LOADED or not readable: {} (launchctl print rc={}) — left "
+                             "its plist in place; try again".format(label, still["returncode"]))
+                ok = False
+                continue
+            if present:
+                try:
+                    os.remove(dest)
+                    steps.append("rm {} : ok".format(dest))
+                except OSError as exc:
+                    steps.append("rm {} : {}".format(dest, exc))
+                    ok = False
+            else:
+                steps.append("SKIP rm {} — no plist (already removed)".format(label))
+    if ok:
+        state.update_state(schedule_installed=False, schedule_loaded_jobapply=False)
+    if test_mode():
+        return _stub(
+            "uninstall launch agents",
+            "launchctl bootout gui/$UID/<label>; rm ~/Library/LaunchAgents/<label>.plist "
+            "(jobhealth + jobapply, ours only)",
+        )
+    return {
+        "ok": ok,
+        "stub": False,
+        "returncode": 0 if ok else 1,
+        "stdout": "\n".join(steps),
+        "stderr": "" if ok else "one or more uninstall steps failed — see output above",
+        "message": "Daily run turned off." if ok else "",
     }

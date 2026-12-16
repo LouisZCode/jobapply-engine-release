@@ -71,6 +71,9 @@ body {
     "Apple Color Emoji", "Segoe UI Emoji";
   font-size: 14px;
   line-height: 1.45;
+  /* RESP-001: long words/URLs/emails wrap instead of forcing a page sideways
+     (inherited everywhere; nowrap+ellipsis elements keep their one-line look). */
+  overflow-wrap: anywhere;
 }
 
 a { color: var(--accent); }
@@ -83,7 +86,8 @@ a:hover { color: var(--accent-hover); }
 
 /* ---- Sidebar ---- */
 .sidenav {
-  width: 220px;
+  /* NAV-001 (2026-12-10): 236px so "Application Dashboard" stays on one line when bold. */
+  width: 236px;
   flex-shrink: 0;
   background: var(--panel);
   border-right: 1px solid var(--border);
@@ -92,6 +96,9 @@ a:hover { color: var(--accent-hover); }
   top: 0;
   height: 100vh;
   overflow-y: auto;
+  /* Column, so the profile block (.sidenav-user) can sit at the very bottom. */
+  display: flex;
+  flex-direction: column;
 }
 
 .brand {
@@ -135,6 +142,7 @@ a:hover { color: var(--accent-hover); }
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .sidenav a:hover { background: var(--bg); color: var(--text); }
@@ -151,21 +159,34 @@ a:hover { color: var(--accent-hover); }
 .dot.on { background: var(--ok); }
 .dot.off { background: transparent; border: 1.5px solid var(--muted); }
 
-.sidenav-secondary {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
+/* ---- Page tabs (NAV-001, 2026-12-10): the regrouped pages switch between themselves
+   with a horizontal row of real links under the page's <h1> (include _page_tabs.html).
+   Current tab underlined + accent, the others muted — tokens only, so dark mode
+   follows the same variables. ---- */
+.page-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  margin: -10px 0 20px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
-.sidenav-secondary a {
-  font-size: 13px;
-  padding: 6px 10px;
+.page-tabs a {
   color: var(--muted);
+  text-decoration: none;
+  font-size: 14px;
   font-weight: 500;
+  padding: 2px 0;
+  border-bottom: 2px solid transparent;
 }
 
-.sidenav-secondary a:hover { color: var(--text); }
-.sidenav-secondary a.active { background: var(--accent-tint); color: var(--accent); }
+.page-tabs a:hover { color: var(--text); }
+.page-tabs a.current {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
 
 /* ---- Light / Dark switch (sidebar footer) ---- */
 .theme-switch {
@@ -186,17 +207,27 @@ a:hover { color: var(--accent-hover); }
 .theme-switch .switch input:checked + .slider { background: var(--accent); }
 .theme-switch .switch input:checked + .slider::before { transform: translateX(14px); }
 
-/* ---- Content ---- */
+/* ---- Content ----
+   RESP-001: the content grows with the window up to a comfortable maximum per
+   page type (reading 960px · cards/tables 1400px · CV pages 1680px), centered
+   in the space right of the sidebar — the old flat 860px cap read as a narrow
+   strip on the owner's big screens. */
 .content {
   flex: 1;
   padding: 28px 36px 80px;
-  max-width: 860px;
+  max-width: 960px;
+  margin: 0 auto;
 }
+/* Card/table pages (Home, Schedule, Connections, Dashboard): room for cards
+   side by side and the applications table to breathe. */
+.content.content-broad { max-width: 1400px; }
+/* Wide pages (the CV editor): use the window, capped for very large screens. */
+.content.content-wide { max-width: 1680px; }
 
 h1 { font-size: 22px; font-weight: 600; margin: 0 0 18px; letter-spacing: -0.01em; }
 h2 { font-size: 16px; font-weight: 600; margin: 26px 0 10px; }
 h3 { font-size: 14px; font-weight: 600; margin: 18px 0 8px; }
-h1 + .card, h1 + .option-cards { margin-top: 4px; }
+h1 + .card { margin-top: 4px; }
 
 .subtitle { color: var(--muted); margin: -10px 0 22px; }
 
@@ -210,40 +241,119 @@ h1 + .card, h1 + .option-cards { margin-top: 4px; }
 
 .card > h2:first-child, .card > h3:first-child { margin-top: 0; }
 
-/* ---- Home: three option cards ---- */
-.option-cards {
+/* ---- Home (PAGES-001 step 1, owner plan 2026-12-10) ----
+   The three status lines: a bare strip (no card — status, not a task), one row of
+   three on wide windows, stacked on narrow ones. Each item is the mark + the title,
+   and — only when not done — one short muted hint. The check mark is a filled
+   ok-green circle with an inline SVG check (white, round caps, like the app's other
+   drawn icons); the not-done mark is the same circle, hollow, muted. */
+.home-status {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 14px;
-  margin-bottom: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 14px 0 16px;
 }
 
-@media (max-width: 720px) {
-  .option-cards { grid-template-columns: 1fr; }
+.home-status-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
 }
 
-.option-card {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 18px 18px 16px;
+.home-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.home-check.done { background: var(--ok); color: #fff; }
+.home-check.done svg { width: 11px; height: 11px; display: block; }
+.home-check.todo { border: 1.5px solid var(--muted); }
+
+.home-status-text {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
+  gap: 1px;
+  min-width: 0;
 }
 
-.option-card h2 { margin: 6px 0 8px; font-size: 15px; }
-.option-card .btn { margin-top: auto; align-self: stretch; text-align: center; }
+.home-status-title { font-weight: 600; }
 
-.advanced-links {
+/* Visually hidden, for screen readers only — carries the done/not-done state the
+   marks show (shared utility, first used here). */
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* RESP-001: the three status columns hold from the 960px window minimum up
+   (minmax(0,1fr) tracks can't overflow); the dead <720px stack rule is gone —
+   that width is unreachable in the app and the page is not part of the
+   browser-reachable login flow. */
+
+/* The run card's details under "Ready to run" — what a run will use. Row 1 is
+   horizontal (PAGES-001 follow-up, 2026-12-10): [logo] short AI name and [logo]
+   LinkedIn side by side, a clear gap between them; row 2, below, is the profile
+   line. Logos are 18px decorative imgs. */
+.run-details {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
   color: var(--muted);
-  font-size: 13px;
-  margin-top: 26px;
+}
+.run-details-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.run-detail { display: inline-flex; align-items: center; gap: 6px; }
+.run-detail img { flex-shrink: 0; }
+/* Dark mode: LinkedIn, Claude and OpenRouter carry their brand fill in the SVG, so
+   they read on both themes. OpenAI's mark is black — invert it; Z.ai's dark rounded
+   square gets a hairline so its edge shows. */
+:root[data-theme="dark"] .run-detail .logo-openai,
+:root[data-theme="dark"] .prov-option .logo-openai { filter: invert(1); }
+:root[data-theme="dark"] .run-detail .logo-zai,
+:root[data-theme="dark"] .prov-option .logo-zai { border: 1px solid var(--border); border-radius: 7px; }
+
+.run-note { margin: 8px 0 0; }
+
+.missing-list { margin: 0; padding-left: 18px; }
+
+/* The keep-awake row: switch, the Yes/No beside it, then the label. */
+.keep-onoff { font-weight: 600; min-width: 26px; }
+.keep-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-.advanced-links a { color: var(--muted); }
-.advanced-links a:hover { color: var(--text); }
+/* The system-check footer — the page's last element (PAGES-001 1.1: a failure is
+   visible at the bottom, in red, with the small "Check again" next to the line). */
+.syscheck-line-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* The owner's "ONE muted status line": while everything passed the TEXT is muted
+   (the green dot alone carries the ok); only a failure turns the line red. */
+.syscheck-footer .status-line.on { color: var(--muted); }
+.syscheck-footer .status-line.on .dot { background: var(--ok); }
 
 /* ---- Ready block (Home) ---- */
 .ready-row {
@@ -255,7 +365,654 @@ h1 + .card, h1 + .option-cards { margin-top: 4px; }
   font-weight: 600;
 }
 
-.ready-row .status-badge { width: 28px; height: 28px; font-size: 15px; }
+.ready-row .home-check { width: 24px; height: 24px; margin-top: 0; }
+.ready-row .home-check.done svg { width: 13px; height: 13px; }
+
+/* ---- Schedule (PAGES-001 step 2, owner plan 2026-12-10; second follow-up: the
+   Gmail status moved to the title row's right side, like the Writer card's) ----
+   The same visual language as Home: the status card reuses the .home-check mark
+   (at the ready-row's 24px) and the Gmail card's right-side status reuses it too,
+   the writer + Gmail logo rows reuse .run-detail, the running setup reuses the
+   shared .spinner. The page's own pieces: the status row with its one button, the
+   Gmail side + body notes, the two-select run time, the auto-save "Saved" notes,
+   the radio mode options, the writer result. */
+.sched-status-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sched-status-row .home-check { width: 24px; height: 24px; margin-top: 0; }
+.sched-status-row .home-check.done svg { width: 13px; height: 13px; }
+.sched-status-text { flex: 1; min-width: 0; }
+
+.sched-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 10px 0 0;
+}
+
+.gmail-title { display: flex; align-items: center; gap: 8px; }
+/* The muted "Sorts your mail with …" row — the same .run-detail pattern as the
+   writer card's "Writes with …" (ONE logo grammar, app-wide dark-mode rules). */
+.gmail-who { margin: 12px 0 14px; }
+/* The status sits on the RIGHT of the title row (the Writer card's pattern):
+   the Home mark + a 600 14px text — "Gmail connected and ready" (green), "Check
+   your Gmail" (amber: attention, not failure), "Not set up" — or, while the
+   one-click setup runs, the shared spinner next to the current step. */
+.gmail-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.gmail-side .home-check { width: 24px; height: 24px; margin-top: 0; flex-shrink: 0; }
+.gmail-side .home-check.done svg { width: 13px; height: 13px; }
+.gmail-side-text { font-weight: 600; font-size: 14px; min-width: 0; }
+.gmail-side.ready { color: var(--ok); }
+.gmail-side.mismatch { color: var(--warn); }
+.gmail-side .spinner { flex-shrink: 0; }
+/* The card body's one-line-per-state notes (all muted .note text): the connected
+   address, the mismatch message, the explanation + advice + hint. */
+.gmail-connected, .gmail-mismatch, .gmail-hint { margin: 0 0 14px; }
+.gmail-explain { margin: 0 0 6px; }
+.gmail-advice { margin: 0; }
+/* The setup's ONE end message sits under the button. */
+.gmail-result { margin: 12px 0 0; }
+
+.time-selects { display: flex; gap: 10px; }
+.time-selects select { min-width: 84px; width: auto; }
+/* Schedule: the per-run select is a short number list — sized to its content, not the card. */
+#max-applies { width: auto; min-width: 84px; }
+
+/* The auto-save confirmation next to the changed field (aria-live="polite" in the
+   template). Green — it is status, not decoration; hidden while empty. */
+.save-note { font-size: 12.5px; color: var(--ok); margin: 4px 0 0; }
+.save-note:empty { display: none; }
+
+/* The mode radios: a real fieldset with a legend styled like a .field label. */
+.mode-field { border: 0; padding: 0; margin: 0 0 14px; }
+.mode-field legend { font-weight: 600; font-size: 13px; margin-bottom: 5px; padding: 0; }
+.mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+.mode-option input { width: auto; min-height: 0; margin: 2px 0 0; flex-shrink: 0; }
+.mode-option span { min-width: 0; }
+
+.writer-who { margin: 12px 0 14px; }
+.writer-result { margin: 12px 0 0; white-space: pre-line; }
+.writer-by { margin: 6px 0 0; }
+.writer-skip, .writer-error { margin: 12px 0 6px; }
+
+/* ---- Connections (PAGES-001 step 3, owner plan 2026-12-10) ----
+   The same visual language as Home and Schedule: the right-side status reuses the
+   Home check mark (.home-check) at the ready-row's 24px and the shared .spinner;
+   the board + provider logo rows reuse the .run-detail grammar; the provider
+   choice is a radio-card list on the row-list rhythm. Connections-scoped pieces
+   (kept out of shared CSS, like Schedule's): the board row, the right-side status,
+   the provider cards, the usage period tabs + three stats. */
+.conn-board-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 2px 0 14px;
+}
+
+.conn-board-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.conn-board-name img { flex-shrink: 0; }
+
+/* The right-side status in a card title row (the LinkedIn row, the Intelligence
+   head): the Home mark + 600 14px text, the muted "Tested HH:MM with <model>"
+   under it, or the shared spinner next to the current state while a test runs. */
+.conn-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.conn-side .home-check { width: 24px; height: 24px; margin-top: 0; flex-shrink: 0; }
+.conn-side .home-check.done svg { width: 13px; height: 13px; }
+.conn-side-text { font-weight: 600; font-size: 14px; min-width: 0; }
+.conn-side .spinner { flex-shrink: 0; }
+
+/* The provider choice: radio cards on one grid (2 × 2 on the content column, one
+   column narrow). The checked/blue card is THE AI IN USE (the saved brain) — the
+   one place the accent border is allowed (the One Blue Rule); it never moves on
+   browsing, only a successful switch moves it, and nothing saved means no blue.
+   A browsed row that is not in use takes the neutral "viewing" outline instead —
+   no blue fill, no checked radio. */
+.conn-prov-field { margin-bottom: 14px; }
+.prov-list {
+  display: grid;
+  /* RESP-001: fluid — two cards per row at the 960px minimum (as before),
+     more per row as the window grows. */
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 10px;
+}
+.prov-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.prov-option:hover { background: var(--panel-2); }
+.prov-option input { width: auto; min-height: 0; margin: 0; flex-shrink: 0; accent-color: var(--accent); }
+.prov-option img { flex-shrink: 0; }
+.prov-name {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prov-option.selected { border-color: var(--accent); background: var(--accent-tint); }
+.prov-option.viewing { border: 1.5px solid var(--input-border); }
+
+/* Each provider row carries its OWN status on the right (the owner's design B):
+   the done mark + "Connected" over the muted how ("with API key" / "with your
+   account"), or the muted "Not connected". */
+.prov-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  margin-left: auto;
+  min-width: 0;
+}
+.prov-status-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ok);
+}
+.prov-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--ok);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.prov-mark svg { width: 9px; height: 9px; }
+.prov-status-how,
+.prov-status-none {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conn-model { margin-bottom: 0; }
+
+/* The browsed provider's section heading — the row above is only "viewing" (not
+   the AI in use), so this names whose connect/Edit section it is, owner-plain:
+   "Connect Codex (OpenAI)", or just the name when it is already connected. */
+.conn-viewing-head { margin: 0 0 10px; font-weight: 600; font-size: 13px; }
+
+/* The connected state (owner's design D): ONE "Connected with …" line + the quiet
+   Edit button — no key hints, no Remove, no test button. Edit reveals the options
+   again (change / remove / switch method), Cancel closes it. */
+.conn-connected-row { margin: 0; }
+.conn-connected-line { font-weight: 600; }
+.conn-edit-note { margin: 0 0 12px; }
+.conn-edit-row { margin: 12px 0 0; }
+
+/* The connect options side by side (owner's design C): the login button (Claude
+   only) and its plain note, then "or", then the API-key field. */
+.conn-connect-options {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+.conn-connect-option { margin: 0; }
+.conn-connect-note { margin: 0; max-width: 460px; }
+.conn-or { margin: 8px 0; color: var(--muted); }
+
+/* The automatic test in flight (owner's design F): the shared spinner + which
+   provider is being tested; hidden until the page's JS reveals it on submit. */
+.conn-testing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-weight: 600;
+}
+.conn-testing[hidden] { display: none; }
+.conn-test-result { margin: 10px 0 0; }
+
+/* ---- Profile (PAGES-001 step 4, 2026-12-10): the CVs tab + the Fill-from-CV cards.
+   The same visual language as Home/Schedule/Connections: the "Reads with <provider>"
+   line reuses the shared .run-detail grammar (logo + 600 text), the CV pool is the
+   shared row-list standard, banners are banner + err-details. Profile-scoped pieces
+   (kept out of shared CSS, like every page section): the row's title/default cell,
+   the upload row and the empty state's two choices. */
+.cv-title {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One row, two controls: the default/action cell (the ok "Default" pill, or the
+   quiet "Set as default" ghost) and the 30px remove form. The cell centers its
+   content like every row-list row; the forms inside a row never add their own
+   margins (form { margin: 0 } is global). */
+.cv-default-cell { display: flex; align-items: center; }
+.cv-remove-form { display: flex; align-items: center; justify-content: flex-end; }
+
+/* The upload row under the list (the empty state's first choice): one line —
+   label, file input, button — that wraps on narrow windows instead of scrolling. */
+.cv-upload-row { margin: 4px 0 0; }
+.row-list + .cv-upload-row { margin-top: 10px; }
+.cv-upload-fields {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cv-upload-fields label {
+  font-weight: 600;
+  font-size: 13px;
+}
+.cv-upload-fields input[type="file"] { flex: 1 1 260px; min-width: 0; }
+
+/* The empty state's second choice — a quiet block under the upload, so the two
+   choices read as the two paths the plan names (bring your CV / build one later). */
+.cv-choice { margin: 14px 0 0; }
+.cv-choice .note { margin: 8px 0 0; }
+
+/* CV-001 Phase A (2026-12-11): the CV creator card + the editor page.
+
+   The creator card: one update row (select + Update) above the "Reads with
+   <provider>" line (the ONE _ai_badge mapping — or the plain connect line when
+   no AI is saved; CV-001 Phase B), then the quiet Start-a-new-CV row and the
+   cv_import job panel (the shared .job-panel). Reuses the upload row's grammar. */
+.cv-create-card { margin-top: 14px; }
+.cv-create-card .note { margin: 10px 0 0; }
+.cv-update-row {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cv-update-row label { font-weight: 600; font-size: 13px; }
+.cv-update-row select { width: auto; min-width: 220px; }
+.cv-new-row { margin: 10px 0 0; }
+.cv-update-row + .cv-new-row,
+.cv-ai-line + .cv-new-row { margin-top: 10px; }
+
+/* The row's title + pencil cell: the title keeps its ellipsis, the pencil
+   stays a small quiet icon button beside it (rename is JS-only; without JS
+   nothing breaks). */
+.cv-title-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cv-title-cell .cv-title { min-width: 0; }
+.cv-title-cell .cv-rename-btn { flex-shrink: 0; }
+
+/* The inline rename control (input + Save/Cancel + a muted error line) lives
+   in the title cell. The input takes the width the title had; buttons stay
+   pill-small like every row control. */
+.cv-rename {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cv-rename-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.cv-rename-error {
+  color: var(--bad);
+  font-size: 12.5px;
+}
+
+/* The editor: form left, paper preview right (task CV-001). The content column
+   caps at 860px, so the paper takes up to 46% (never less than 320px) and the
+   form keeps the rest — at no width does the form drop under ~400px. The
+   paper is a fixed-width A4-ish column so the preview reads as the printed
+   page; the preview itself is the real house-style HTML in an iframe. The
+   paper stays white in both themes — it IS the printout. */
+.cv-editor {
+  display: grid;
+  /* Owner 2026-12-11: the editor follows the window — the form stops at a
+     comfortable width, the preview takes the rest. */
+  grid-template-columns: minmax(340px, min(620px, 45%)) minmax(340px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.cv-editor .grid-2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.cv-editor .grid-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+.cv-editor-formcol h3 { margin: 18px 0 8px; }
+.cv-editor-formcol > :first-child + h3,
+.cv-editor-formcol h2 + h3 { margin-top: 10px; }
+.cv-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 18px 0 8px;
+}
+.cv-section-head h3 { margin: 0; }
+
+/* One repeatable entry: fields under one hairline, the remove × floating at
+   the entry's top-right corner (beside the first row's labels — always free),
+   one pattern for every section. */
+.cv-entries { display: block; }
+.cv-entry {
+  position: relative;
+  border-top: 1px solid var(--border);
+  padding: 10px 0 2px;
+}
+.cv-entries .cv-entry:first-child { border-top: 0; padding-top: 2px; }
+.cv-entry-grid { align-items: end; }
+/* grid items may need to shrink below their content (inputs in narrow
+   tracks) — without this the date pairs overflow the card */
+.cv-entry-grid > .field,
+.cv-entry-grid > .cv-dates { min-width: 0; }
+.cv-entry-grow { flex: 1 1 220px; }
+.cv-dates { display: flex; gap: 8px; }
+.cv-dates .field { flex: 1 1 90px; min-width: 0; }
+.cv-entry-remove { position: absolute; top: 8px; right: 0; }
+/* 30px like the shared .row-list-remove (a bare .btn.small would be ~42px wide
+   and crowd the fields) — see the shared-rule lesson in LEARNINGS.md. */
+.btn.cv-entry-remove { width: 30px; padding: 0; }
+.cv-entry-remove svg { display: block; margin: 0 auto; flex-shrink: 0; }
+.cv-entry .field { margin-bottom: 8px; }
+
+/* The preview column: paper + page-count note. The iframe is the print
+   document at its own 10pt scale; the column scrolls if the CV runs long. */
+.cv-paper {
+  background: #e6e6e6;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+/* Manager fix (CV-001 check): the preview stays in view while the long form
+   scrolls, and shows as much of the page as the window allows (the iframe
+   scrolls inside for page 2). */
+.cv-preview-col { position: sticky; top: 16px; }
+.cv-paper iframe {
+  display: block;
+  width: 100%;
+  height: calc(100vh - 110px);
+  min-height: 480px;
+  border: 0;
+  background: #ffffff;
+}
+.cv-page-note { margin: 8px 2px 0; }
+.cv-page-note:empty { display: none; }
+
+/* Owner round 2026-12-12: the save bar moved to the TOP of the preview
+   column (owner: "at the bottom it's kind of hidden") — it rides the column's
+   sticky positioning, so it stays above the paper while the form scrolls.
+   The paper gives back the bar's height so bar + paper + note still fit one
+   viewport. */
+.cv-editor-bar {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+}
+.cv-editor-bar .cv-save-name { flex: 1 1 240px; margin: 0; }
+.cv-editor-bar .save-note { padding-bottom: 8px; }
+.cv-preview-col .cv-paper iframe { height: calc(100vh - 200px); }
+
+/* The CVs tab: list left, the selected CV's PDF right (owner round). The
+   reading column width (860px) stays for the banner and the create card
+   (.cv-capped); the browse pair uses the page's wide mode. The preview panel
+   sticks like the editor's paper column. */
+.cv-browse {
+  display: grid;
+  grid-template-columns: minmax(280px, 480px) minmax(320px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.cv-capped { max-width: 860px; }
+.cv-preview-panel { position: sticky; top: 16px; }
+.cv-preview-panel .cv-preview-head { grid-template-columns: auto minmax(0, 1fr); margin-bottom: 10px; }
+.cv-preview-head span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-preview-object {
+  display: block;
+  width: 100%;
+  height: calc(100vh - 180px);
+  min-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #ffffff;
+}
+/* The selected row: the ONE "you are looking at this" mark of the system
+   (the Connections grammar) — a neutral 1.5px outline on the panel-2 tint,
+   never the blue accent (blue means "in use", not "being viewed"). */
+.row-list-row.cv-selected {
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1.5px var(--input-border);
+}
+
+/* Ask the AI to change something (CV-001 Phase C): the card sits at the top of
+   the left column, above the form (one flex column per grid cell — the card is
+   the ask, the card below is the form). Waiting reuses the shared .spinner;
+   the review is one checkbox per change, the whole row toggling, the old text
+   struck + muted with the new below it (multi-line entries keep their lines). */
+.cv-left-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cv-ask-card .field { margin-bottom: 10px; }
+.cv-ask-card .btn { margin-top: 2px; }
+.cv-ask-card .banner { margin: 0 0 10px; }
+.cv-ask-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+}
+.cv-change-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.cv-change { border-top: 1px solid var(--border); padding: 10px 0; }
+.cv-change-list .cv-change:first-child { border-top: 0; padding-top: 2px; }
+.cv-change-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.cv-change-row input[type="checkbox"] {
+  margin: 3px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+.cv-change-body { display: block; min-width: 0; }
+.cv-change-head {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 2px;
+}
+.cv-change-text {
+  display: block;
+  white-space: pre-line;
+  overflow-wrap: break-word;
+  font-size: 13.5px;
+}
+.cv-change-old { color: var(--muted); text-decoration: line-through; }
+.cv-change-old + .cv-change-new::before { content: "→ "; color: var(--muted); }
+.cv-change-actions { display: flex; gap: 10px; margin-top: 14px; }
+
+/* CVSYNC-001 (2026-12-13): the after-save pop-up ("You changed your CV.") —
+   a server-rendered modal over the CVs tab (plain forms, works with JS off).
+   It is one of the two lifted surfaces the system allows (DESIGN.md), so it
+   takes the tooltip's shadow; everything else stays tokens. The review page
+   (cv_sync.html) reuses the row-list standard + the cv-change old/new text
+   grammar — only its own cells get rules here. */
+.cv-sync-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 60;
+}
+.cv-sync-pop {
+  max-width: 460px;
+  width: 100%;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+.cv-sync-pop h2 { margin-bottom: 6px; }
+.cv-sync-pop .actions-row { margin-top: 14px; }
+.cv-sync-where {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cv-sync-where strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-sync-file {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.cv-sync-change { min-width: 0; }
+.cv-sync-arrow { display: block; color: var(--muted); margin: 2px 0; }
+.cv-sync-why {
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.cv-sync-accept {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+.cv-sync-accept input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+.cv-sync-accept .cv-sync-error {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.row-list-row.cv-sync-failed { background: var(--panel-2); }
+
+/* Narrow window: the preview drops below the form and keeps a readable
+   height; the paper column goes full width. The CVs tab's preview panel does
+   the same below the list. */
+@media (max-width: 960px) {
+  .cv-editor { grid-template-columns: 1fr; }
+  .cv-preview-col { position: static; }
+  .cv-preview-col .cv-paper iframe,
+  .cv-paper iframe { height: 520px; min-height: 0; }
+  .cv-browse { grid-template-columns: 1fr; }
+  .cv-preview-panel { position: static; }
+  .cv-preview-object { height: 520px; min-height: 0; }
+}
+
+/* Background's intro + difference lines: the first sentence carries the card, the
+   second sits muted under it (one idea per line, no extra boxes). */
+.bg-intro { margin: 0; font-weight: 600; color: var(--text); }
+.bg-intro + .note { margin: 4px 0 14px; }
+
+/* The usage period switch: a small tab row (the page-tabs grammar, smaller) with
+   aria-pressed carrying which period is current. */
+.usage-tabs { display: flex; align-items: center; gap: 14px; }
+.usage-tabs a {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-decoration: none;
+  padding: 2px 0;
+  border-bottom: 2px solid transparent;
+}
+.usage-tabs a:hover { color: var(--text); }
+.usage-tabs a[aria-pressed="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+
+.usage-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+/* The two usage breakdowns (owner design H, PAGES-001 step 3 rework): the row-list
+   rhythm — column names once, one line per row, hairline top borders — compact,
+   no chart library. Columns come from the container's --cols (the ONE sanctioned
+   inline style, same as .row-list). */
+.usage-split { margin: 16px 0 0; }
+.usage-split + .usage-split { margin-top: 14px; }
+.usage-split-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.usage-split-title { margin: 0; font-weight: 600; font-size: 13px; }
+.usage-split-total { margin: 0; font-size: 12.5px; color: var(--muted); }
+.usage-split-list { margin-top: 6px; }
+.usage-split-row {
+  display: grid;
+  grid-template-columns: var(--cols);
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.usage-split-row.usage-split-cols {
+  padding: 2px 0 6px;
+  border-top: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.usage-split-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-split-pct { font-variant-numeric: tabular-nums; text-align: right; }
+.usage-split-row span:nth-child(3) { font-variant-numeric: tabular-nums; }
+
+.usage-empty { margin: 10px 0 0; }
 
 /* ---- Checklist rows ---- */
 .checklist { list-style: none; margin: 0; padding: 0; }
@@ -320,6 +1077,10 @@ h1 + .card, h1 + .option-cards { margin-top: 4px; }
 .status-line.on .dot { background: var(--ok); }
 .status-line.off { color: var(--muted); }
 .status-line.off .dot { background: transparent; border: 1.5px solid var(--muted); }
+/* SYSCHECK-001 (2026-12-03): a failed check is red — Home's system-check line and
+   Connections' one-line "AI can't see the tools" notes (same tokens as .banner.bad). */
+.status-line.bad { color: var(--bad); }
+.status-line.bad .dot { background: var(--bad); }
 
 .card-head {
   display: flex;
@@ -417,7 +1178,7 @@ form { margin: 0; }
 
 .info:hover .tip, .info:focus .tip { display: block; }
 
-input[type=text], input[type=email], input[type=tel], input[type=number],
+input[type=text], input[type=email], input[type=tel], input[type=number], input[type=url],
 input[type=date], input[type=password], input[type=time], input[type=file], select, textarea {
   width: 100%;
   padding: 8px 11px;
@@ -495,6 +1256,18 @@ input:focus, select:focus, textarea:focus {
 .banner.warn { background: var(--warn-tint); border-color: var(--warn); color: var(--warn); }
 .banner ul { margin: 6px 0 0 18px; padding: 0; }
 .banner a { color: inherit; }
+/* ERRORS-001 (2026-12-10): the ONE shared details/error style — every error banner
+   shows one plain sentence; the raw text lives ONLY in this collapsed block
+   (escaped, scrubbed + capped by lib/friendly.py). Shared: any page's banner. */
+.err-details { margin: 6px 0 0; }
+.err-details summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.err-details summary:hover { text-decoration: underline; }
+.err-details[open] summary { margin-bottom: 4px; }
+.err-details pre { margin: 0; }
 
 pre.log {
   background: var(--code-bg);
@@ -522,6 +1295,9 @@ code.inline {
   font-size: 12.5px;
   color: var(--muted);
 }
+
+/* SYSCHECK-001: the red one-line "AI can't see the tools: missing …" note. */
+.note.bad { color: var(--bad); }
 
 .section-divider {
   border: none;
@@ -585,6 +1361,11 @@ code.inline {
 .switch input:checked + .slider::before { transform: translateX(20px); }
 .switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* Disabled (Home's keep-awake switch before a daily schedule is installed): neither
+   red nor green — a switch that isn't a decision yet. */
+.switch input:disabled + .slider { background: var(--border); cursor: default; }
+.switch input:disabled + .slider::before { box-shadow: none; }
+
 .switch-text strong { display: block; font-size: 14px; }
 
 /* ---- Shared background-job panel (spinner + progress + small log + Stop) ---- */
@@ -619,6 +1400,10 @@ code.inline {
 
 .job-panel.done .spinner { animation: none; border-color: var(--ok); background: var(--ok); }
 .job-panel.failed .spinner { animation: none; border-color: var(--bad); background: var(--bad); }
+
+/* .spinner is shared now (first reuse: the Gmail setup's step row on Schedule) —
+   with reduced motion it holds still (no rotation); the step text carries the state. */
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -659,6 +1444,61 @@ code.inline {
 
 .job-error { margin: 8px 0 0; padding: 8px 10px; font-size: 13px; }
 
+/* ---- Live run feed (Home, STREAM-001 Stage B1) ----
+   One step per row inside the pre.log: each line arrives as a <span class="lf-*">. */
+.live-feed {
+  max-height: 420px;
+  overflow-y: auto;
+}
+.live-feed > span { display: block; }
+/* pre.log is always the dark code box (--code-bg), in light AND dark mode, so the
+   feed uses its own light-on-dark tints instead of the page palette (whose --muted is
+   black at 60% in light mode — unreadable here). */
+.lf-err { color: #ff8a80; }
+.lf-mark { font-weight: 600; }
+.lf-idle { color: rgba(255, 255, 255, 0.5); }
+.lf-tool { color: #8ab4ff; }
+.lf-ok { color: #7fd6a4; }
+.lf-wrap { color: rgba(255, 255, 255, 0.62); }
+/* The AI's own words (lf-say) keep the default text color — no rule. */
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  display: inline-block;
+  margin-right: 7px;
+  flex-shrink: 0;
+  animation: live-pulse 1.2s ease-in-out infinite;
+}
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+
+/* ---- Dashboard filters (PAGES-001 step 5, owner plan 2026-12-10): the four
+   controls in one wrapping row above the applications table. Same field grammar
+   as every form (600 13px label above the control), no card around the bar —
+   it reads as part of the table below it. Tokens only, so dark mode follows. ---- */
+.dash-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  margin: 0 0 12px;
+}
+.dash-filter { display: flex; flex-direction: column; }
+.dash-filter label { font-weight: 600; font-size: 13px; margin-bottom: 5px; }
+.dash-filter select { width: auto; min-width: 136px; }
+.dash-filter-company { flex: 1 1 180px; }
+.dash-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 3px;  /* optically centers the 30px button with the 36px fields */
+}
+.dash-clear { font-size: 13px; font-weight: 600; }
+.dash-count { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+.dash-more { margin: 10px 0 0; }
+
 /* ---- Data table (Dashboard) ---- */
 .data-table {
   width: 100%;
@@ -673,12 +1513,14 @@ code.inline {
   white-space: nowrap;
 }
 
+/* PAGES-001 0.1 (2026-12-10): the header row reads like .row-list-head — muted
+   12.5px 600, no uppercase — so the applications table and every row list share
+   one rhythm (the ~10px vertical cell air, hairline row borders and the :hover
+   tint were already in place below). */
 .data-table th {
   color: var(--muted);
   font-weight: 600;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  font-size: 12.5px;
 }
 
 .data-table tbody tr:last-child td { border-bottom: none; }
@@ -778,20 +1620,199 @@ code.inline {
 .login-adopt label.login-check { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 13px; cursor: pointer; }
 
 .sidenav-user {
-  margin-top: 14px;
-  padding-top: 12px;
+  /* Owner 2026-12-09: a separate profile block pinned to the sidebar's bottom. */
+  margin-top: auto;
+  padding: 14px 4px 0;
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+}
+.sidenav-user-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .sidenav-user-name {
-  color: var(--muted);
-  font-size: 12.5px;
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .sidenav-user .btn { flex-shrink: 0; }
+
+/* ------------------------------------------------------------------ */
+/* ---- Row list (PAGES-001 0.1, 2026-12-10): THE list standard for the
+   whole app. Generalized from the compact "Don't apply to" list the owner
+   approved (UI-001, 2026-12-10): one line per entry under a single muted
+   column-header row — column names ONCE per list, never repeated per row;
+   every per-row input/select carries an aria-label instead. Structure per
+   list: .row-list (container) > .row-list-head + .row-list-row* , then
+   .row-list-add ("+ Add …") below, .row-list-remove (30px ghost ×) per row,
+   .row-pill.warn for row status (the expired pill, generalized).
+
+   Column tracks are set PER LIST on the container with the --cols custom
+   property (inline style — the one sanctioned inline style), e.g.
+     style="--cols: minmax(140px,1fr) 140px minmax(0,2.2fr) 30px"
+   The LAST track is always the 30px remove control.
+   Owner-approved values: 10px column gap, 10px row padding (12px narrow),
+   ~46px single-line rows, hairline top borders, hover/focus-within tint. ---- */
+.row-list-head,
+.row-list-row {
+  display: grid;
+  grid-template-columns: var(--cols, minmax(0, 1fr) 30px);
+  gap: 10px;
+  align-items: center;
+}
+
+.row-list-head {
+  padding: 0 0 7px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.row-list-row {
+  /* Owner 2026-12-10 (UI-001): more air between rows — scannable, not cramped. */
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  transition: background-color 0.12s ease;
+}
+
+.row-list-row:hover,
+.row-list-row:focus-within { background: var(--panel-2); }
+
+/* 30px ghost icon button with the inline SVG ×; aria-label="Remove <item>"
+   carries the name the label column would have repeated. */
+/* Two classes on purpose: .btn.small's side padding (also two classes) would squeeze the
+   30px button's content to 0 and hide the × (seen 2026-12-10). */
+.btn.row-list-remove { width: 30px; padding: 0; }
+.row-list-remove svg { display: block; margin: 0 auto; flex-shrink: 0; }
+
+.row-list-add { margin-top: 10px; }
+
+/* LANG-001 (2026-12-13): the Profile form's "Job languages" checkboxes — the
+   row-list rhythm, one checkbox per row; fieldset+legend like the mode options,
+   the label wraps input + name so the whole row is one hit target. */
+.lang-hint { margin: 2px 0 4px; }
+.lang-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.lang-check input {
+  width: auto; min-height: 0; margin: 0; flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+/* Row status pill (the expired pill, generalized); the full guidance rides
+   on the pill's title attribute. */
+.row-pill {
+  display: inline-block;
+  margin-top: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.row-pill.warn { background: var(--warn-tint); color: var(--warn); }
+/* The CVs tab's "Default" marker (PAGES-001 step 4) — the same pill grammar, the
+   ok colors: being the default is a good state, and green is the system's only
+   good-state color. */
+.row-pill.ok { background: var(--ok-tint); color: var(--ok); }
+
+/* Narrow window (<720px): the header row hides (the inputs keep their
+   aria-labels) and every row wraps into two lines — fields flow two per
+   line, the remove control holds the 30px last column, vertically centered.
+   No horizontal scroll. */
+@media (max-width: 719px) {
+  .row-list-head { display: none; }
+  .row-list-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 30px;
+    row-gap: 6px;
+    padding: 12px 0;
+  }
+  .row-list-row > .row-list-remove {
+    grid-column: 3;
+    grid-row: 1 / 3;
+    align-self: center;
+  }
+}
+
+/* "Don't apply to" page (UI-001) keeps only its page-specific spacing; the
+   row grid itself moved into the shared .row-list standard above. */
+.dont-apply .da-intro { margin: 0 0 14px; }
+.dont-apply h3 { margin: 14px 0 8px; }
+.dont-apply .section-divider { margin: 16px 0; }
+
+/* ------------------------------------------------------------------ */
+/* RESP-001 (owner pick 2026-12-12, proposal 1): every page rearranges
+   with the window. The Electron window runs from 960px (tower/main.js
+   min) to whatever the Mac screen gives, so the rules are set for that
+   real range:
+
+   ≤1100px  — small: the sidebar collapses to a 60px icon rail (labels
+              become tooltips + aria-labels; the status dots and the
+              active tint stay), so at the 960px minimum the content
+              keeps ~830px of reading width instead of ~650.
+   1101px+  — full 236px sidebar; the content columns cap per page type
+              (960 reading · 1400 broad card/table pages · 1680 CV pages)
+              and independent cards rearrange fluidly via the auto-fit
+              .card-grid — a wide window simply fits more cards per row,
+              so no separate medium/wide rules are needed.
+
+   The old 720px rules never fired in the app (the window cannot go
+   below 960px). Two stay on purpose, for a plain browser where a tab
+   has no minimum width: the row-list reflow (.row-list, 719px) and the
+   wizard progress labels (.wp-label, 720px). The home status strip's
+   and the provider cards' 720px rules were replaced by fluid grids
+   that hold from 960px up. */
+
+/* Independent cards side by side on wide windows, stacked on small ones.
+   The cards keep every one of their own rules — only the arrangement is
+   responsive (same white card, hairline, 8px radius, 16px rhythm). */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 16px;
+}
+.card-grid .card { margin-bottom: 0; }
+
+/* Connections: Intelligence spans the row; dense packing pairs the two
+   small cards (Job boards · AI usage) beside each other on wide windows.
+   DOM reading order stays linkedin → intelligence → usage. */
+.conn-grid { grid-auto-flow: dense; }
+.conn-grid > #intelligence { grid-column: 1 / -1; }
+
+/* The applications table scrolls inside its card when a window is narrower
+   than the table's 770px minimum (browser use) — never the page. Padding 0:
+   the table's own cell padding is the card's air (as the old inline style). */
+.table-card { overflow-x: auto; padding: 0; }
+
+/* ---- Sidebar icon rail (≤1100px) ---- */
+.logout-icon { display: none; width: 14px; height: 14px; }
+
+@media (max-width: 1100px) {
+  .sidenav { width: 60px; padding: 22px 8px; }
+  .brand { justify-content: center; margin-left: 0; margin-right: 0; }
+  .sidenav .nav-label { display: none; }
+  .sidenav ul a { justify-content: center; gap: 0; padding: 8px 0; }
+  .theme-switch { justify-content: center; padding-left: 0; }
+  .sidenav-user { flex-direction: column; gap: 8px; }
+  .sidenav-user .btn { width: 30px; padding: 0; }
+  .sidenav-user .btn .logout-icon { display: block; margin: 0 auto; }
+}

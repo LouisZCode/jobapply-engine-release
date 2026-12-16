@@ -1,0 +1,24 @@
+{# app/templates/_page_tabs.html — the horizontal tab row under a page's <h1> (NAV-001,
+   2026-12-10: regrouped pages). Real links, no JS: every tab keeps its own URL and its
+   own Save buttons. Styled by .page-tabs in static/style.css (current tab underlined +
+   accent, the rest muted — both via tokens, so dark mode works).
+
+   Profile group tab order (PAGES-001 step 4, owner plan 2026-12-10):
+     CVs (/profile — the GROUP landing) · About you (/profile/about) · Background (/documents).
+   The pre-step-4 /profile/cvs address redirects to /profile.
+
+   Usage:
+     {% import "_page_tabs.html" as page_tabs %}
+     {{ page_tabs.row([
+          {"key": "cvs", "label": "CVs", "href": url_for('profile_page')},
+          {"key": "about", "label": "About you", "href": url_for('profile_about_page')},
+          {"key": "background", "label": "Background", "href": url_for('documents_page')},
+        ], subtab) }}
+   `subtab` is the context key each route passes: which tab's page is being shown. #}
+{% macro row(tabs, current) %}
+<nav class="page-tabs">
+  {%- for tab in tabs %}
+  <a href="{{ tab.href }}" {% if tab.key == current %}class="current" aria-current="page"{% endif %}>{{ tab.label }}</a>
+  {%- endfor %}
+</nav>
+{% endmacro %}

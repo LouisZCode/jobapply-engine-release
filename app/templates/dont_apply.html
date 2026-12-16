@@ -1,0 +1,117 @@
+{% extends "layout.html" %}
+{% import "_page_tabs.html" as page_tabs %}
+{% block title %}Don't apply to — Job Apply{% endblock %}
+{% block content %}
+<h1>Application Dashboard</h1>
+{{ page_tabs.row([
+  {"key": "applications", "label": "Applications", "href": url_for('dashboard_page')},
+  {"key": "dont_apply", "label": "Don't apply to", "href": url_for('dont_apply_page')},
+  {"key": "feedback", "label": "Feedback", "href": url_for('feedback_page')},
+], subtab) }}
+
+{% if render_result %}
+  {# ERRORS-001: the shared render-step banner — the plain sentence; the render
+     script's raw output ONLY inside the closed Details block (scrubbed + capped
+     by friendly.cap_details in server.py). #}
+  <div class="banner {{ 'ok' if render_result.ok else 'bad' }}">
+    <span class="banner-line">
+      {% if render_result.ok %}Don't-apply list saved.
+      {% else %}Saved, but something went wrong finishing setup — fix the error below and save again.{% endif %}
+    </span>
+    {% if not render_result.ok and render_result.details %}
+      <details class="err-details"><summary>Details</summary><pre class="log">{{ render_result.details }}</pre></details>
+    {% endif %}
+  </div>
+{% endif %}
+
+{% if errors %}
+  <div class="banner bad">
+    <strong>Please fix the following before saving:</strong>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
+{% endif %}
+
+{% if needs_profile %}
+  <div class="banner warn">Save your <a href="{{ url_for('profile_page') }}">Profile</a> first — this list is stored with it.</div>
+{% endif %}
+
+<form method="post" action="{{ url_for('dont_apply_save') }}" autocomplete="off">
+  <div class="card dont-apply">
+    <input type="hidden" name="dont_apply_section" value="1">
+    <p class="note da-intro">Jobs the daily run skips without applying.<span class="info" tabindex="0">ⓘ<span class="tip">Companies: skipped by name, brand variants included. Title words: a job whose title contains one of them is skipped before it is opened.</span></span></p>
+
+    <h3>Companies</h3>
+    <div class="row-list" id="blocklist-container" style="--cols: minmax(140px, 1fr) 140px minmax(0, 2.2fr) 30px">
+      <div class="row-list-head">
+        <span>Company</span><span>Until</span><span>Why</span><span></span>
+      </div>
+      {% for row in form.company_blocklist %}
+        <div class="row-list-row">
+          <input type="text" name="bl_company" value="{{ row.company }}" placeholder="e.g. Acme Corp" aria-label="Company">
+          <div>
+            <input type="date" name="bl_until" value="{{ row.until }}" aria-label="Until (empty = always)">
+            {% if row.until and row.until < today %}
+              <span class="row-pill warn" title="Expired on {{ row.until }} — no longer skipped. Remove it or set a new date.">Expired on {{ row.until }}</span>
+            {% endif %}
+          </div>
+          <input type="text" name="bl_reason" value="{{ row.reason }}" placeholder="e.g. already interviewing there" aria-label="Why" title="{{ row.reason }}">
+          <button type="button" class="btn small ghost row-list-remove" aria-label="Remove {{ row.company or 'row' }}" onclick="this.closest('.row-list-row').remove()">
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      {% endfor %}
+    </div>
+    <template id="blocklist-template">
+      <div class="row-list-row">
+        <input type="text" name="bl_company" placeholder="e.g. Acme Corp" aria-label="Company">
+        <div>
+          <input type="date" name="bl_until" aria-label="Until (empty = always)">
+        </div>
+        <input type="text" name="bl_reason" placeholder="e.g. already interviewing there" aria-label="Why">
+        <button type="button" class="btn small ghost row-list-remove" aria-label="Remove row" onclick="this.closest('.row-list-row').remove()">
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </template>
+    <button type="button" class="btn small secondary row-list-add" onclick="addRow('blocklist-container','blocklist-template')">+ Add company</button>
+
+    <hr class="section-divider">
+    <h3>Title words</h3>
+    <div class="field">
+      <label for="exclude_title_keywords">Title words</label>
+      <input type="text" id="exclude_title_keywords" name="exclude_title_keywords" value="{{ form.exclude_title_keywords }}" placeholder="e.g. intern, manager" oninput="renderTags(this.value, 'exclude-tag-preview')">
+      <p class="help">A job whose title contains one of these words (whole word, any case) is skipped. Comma-separated.</p>
+      <div class="tag-preview" id="exclude-tag-preview"></div>
+    </div>
+  </div>
+
+  <div class="actions-row">
+    <button type="submit" class="btn">Save</button>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function addRow(containerId, templateId) {
+  var tmpl = document.getElementById(templateId);
+  var container = document.getElementById(containerId);
+  container.appendChild(tmpl.content.cloneNode(true));
+}
+
+function renderTags(value, previewId) {
+  var preview = document.getElementById(previewId || 'tag-preview');
+  if (!preview) return;
+  preview.innerHTML = '';
+  value.split(',').map(function (s) { return s.trim(); }).filter(Boolean).forEach(function (tag) {
+    var span = document.createElement('span');
+    span.textContent = tag;
+    preview.appendChild(span);
+  });
+}
+document.addEventListener('DOMContentLoaded', function () {
+  var ex = document.getElementById('exclude_title_keywords');
+  if (ex) renderTags(ex.value, 'exclude-tag-preview');
+});
+</script>
+{% endblock %}

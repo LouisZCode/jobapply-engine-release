@@ -1,0 +1,8 @@
+# The email reader's Python packages (MAIL-001, 2026-12-10). Pinned like the MCP pins: the
+# same Google auth versions as app/requirements.txt, verified to install and import on the
+# macOS system Python 3.9 the app's own venv uses (and newer). Installed into
+# inbox_reader/.venv by install_reader.sh — never into the system Python.
+google-api-python-client==2.198.0
+google-auth==2.50.0
+google-auth-oauthlib==1.3.1
+google-auth-httplib2==0.3.1

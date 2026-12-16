@@ -5,11 +5,19 @@
 # the job description.
 #
 # Standalone "phone a tool" CLI, same contract shape as inbox_reader/find_verification.py:
-# the apply agent (a headless `claude -p` run driving a browser) shells out to this
+# the apply agent (the round's saved AI driving a browser) shells out to this
 # script the moment a form demands custom free text, reads exactly ONE JSON object back
 # off stdout, and acts on `status` alone. This script never touches the browser, never
 # touches applications.db, never prompts a human — it is a pure text generator with a
 # hard grounding contract enforced by WRITER.md (the ghostwriter's system prompt).
+#
+# ONEAI-001 / WRITER-001 (2026-12-10): ONE AI per user for every part. Every model call
+# here — the answer call, the em-dash rewrite, the polish pass — goes through
+# worker_lib.sh's text_worker (sourced below, called in-process), i.e. the SAME saved
+# worker + model the application round runs (WORKER / WORKER_MODEL in run_config.txt
+# under the data root, resolved fresh per call). There is no hard-coded CLI and no
+# hard-coded model anywhere in this file. The timeout cap, the fresh temp cwd, the
+# pi sandbox and the key scrub are owned by text_worker.
 #
 # Usage:
 #   ./write.sh --type question --question "TEXT" --jd-file PATH --company "NAME" \
@@ -27,9 +35,11 @@
 # the cv-builder pattern — never touches the Chrome-Agent session). Any other extension = plain
 # text bytes.
 #
-# Every `answered` draft additionally goes through a DE-AI-IFY polish pass (second model call,
-# contract = ~/.claude/skills/de-ai-ify/SKILL.md): edit-only, facts frozen, same language. The
-# pass can only improve or no-op — any failure keeps the original draft (see `polish` field).
+# Every `answered` draft additionally goes through a DE-AI-IFY polish pass (second model
+# call, contract = STYLE_RULES.md next to this script): edit-only, facts frozen, same
+# language. The pass can only improve or no-op — any failure keeps the original draft
+# (see `polish` field). STYLE_RULES.md ships with the product; when it is missing the
+# pass reports "skipped_no_rules" and the draft stands.
 #
 # Exit codes: 0 = answered, 2 = skip, 1 = error. Stdout is ALWAYS exactly one JSON object,
 # never anything else (no progress lines) — the caller parses stdout as JSON.
@@ -43,13 +53,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # MULTI-001: user.env lives in the per-user data root; default = app dir = today's behavior.
 DATA_ROOT="${JOBAPPLY_DATA:-$APP_DIR}"
-CLAUDE_BIN="$HOME/.local/bin/claude"
-MODEL="claude-sonnet-5"
 CALL_TIMEOUT_SECS=180
+# ONEAI-001: the one dispatch library — every model call below goes through its
+# text_worker (the saved worker + model). Sourced, not executed, so this script can
+# read what actually ran (TEXT_IDENTITY) for the envelope's "model" field.
+WORKER_LIB="$APP_DIR/worker_lib.sh"
 # MULTI-001 (Phase-1 follow-up): qa_bank.md is per-user data — it resolves under the
 # data root (same pattern as app/lib/paths.py's QA_BANK_MD). Default = app dir = today's path.
 DEFAULT_QA_BANK="$DATA_ROOT/qa_bank.md"
-DEAIIFY_SKILL="$HOME/.claude/skills/de-ai-ify/SKILL.md"
+# ONEAI-001 / WRITER-001 (c): the polish rules ship with the product (rewritten from
+# the personal per-user skill file that used to be referenced here).
+STYLE_RULES="$SCRIPT_DIR/STYLE_RULES.md"
 CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 LETTER_TEMPLATE="$SCRIPT_DIR/letter_template.html"
 USER_ENV="$DATA_ROOT/user.env"
@@ -68,14 +82,20 @@ trap 'rm -rf "$WORKROOT"' EXIT
 # arbitrary answer text — quotes, newlines, unicode — can never corrupt the envelope.
 # Reads fields from env vars (W_*) rather than positional args: answer text can run to a
 # few KB and env vars sidestep all shell quoting/escaping concerns entirely.
+# ONEAI-001: when MODEL_ID is set (a model call was attempted), the envelope also
+# carries "model": "<worker>/<model>" — additive, informational only; the caller acts
+# on `status` alone.
 emit_and_exit() {
   local status="$1" code="$2"
-  W_STATUS="$status" python3 - <<'PY'
+  W_STATUS="$status" W_MODEL="${MODEL_ID:-}" python3 - <<'PY'
 import json
 import os
 
 status = os.environ["W_STATUS"]
 obj = {"status": status}
+model = os.environ.get("W_MODEL", "")
+if model:
+    obj["model"] = model
 if status == "answered":
     obj["answer"] = os.environ.get("W_ANSWER", "")
     grounded_raw = os.environ.get("W_GROUNDED_IN", "")
@@ -173,6 +193,24 @@ source "$USER_ENV"
 if [[ -z "${USER_FIRST_NAME:-}" || -z "${USER_FULL_NAME:-}" ]]; then
   error_out "$USER_ENV is missing USER_FIRST_NAME/USER_FULL_NAME (re-run setup/render_templates.py)"
 fi
+# ONEAI-001: the dispatch library must exist — every model call goes through it.
+if [[ ! -s "$WORKER_LIB" ]]; then
+  error_out "worker_lib.sh not found next to write.sh: $WORKER_LIB"
+fi
+# shellcheck disable=SC1090
+. "$WORKER_LIB"
+# ONEAI-001 (2026-12-10): the usage split by part — every model call below is the
+# WRITER's, so text_worker's usage line (output/text_usage.ndjson, one JSON object
+# per call: at/part/worker/model/input/output/cache_read/cache_create/cost_usd)
+# carries part="writer" (the library's default is "text"). An operator-set
+# WORKER_LIB_TEXT_PART wins, exactly like WORKER_LIB_TEXT_TIMEOUT above.
+export WORKER_LIB_TEXT_PART="${WORKER_LIB_TEXT_PART:-writer}"
+# The writer's cap stays this script's knob: an operator-set WORKER_LIB_TEXT_TIMEOUT
+# wins, otherwise CALL_TIMEOUT_SECS (180 s, unchanged since MULTI-001) feeds text_worker.
+export WORKER_LIB_TEXT_TIMEOUT="${WORKER_LIB_TEXT_TIMEOUT:-$CALL_TIMEOUT_SECS}"
+# The identity of what answered, filled by run_model_call from text_worker's
+# TEXT_IDENTITY ("<worker>/<model>"); empty until the first model call is attempted.
+MODEL_ID=""
 
 # --- defaults that depend on --type ---
 if [[ -z "$MAX_WORDS" ]]; then
@@ -215,89 +253,63 @@ build_prompt() {
   }
 }
 
-# --- kill a background process (and any direct children) after CALL_TIMEOUT_SECS.
-# No GNU `timeout` on stock macOS, so this is the portable background-watcher pattern:
-# background the real command, background a poll-then-kill watcher, wait on the real
-# command, then reap the watcher. `claude` here is a single native binary (not a shell
-# wrapper spawning node), so a plain kill -9 on its pid is sufficient; the pkill -P is
-# belt-and-braces in case it ever forks a helper.
+# --- ONE model call (ONEAI-001): text_worker (worker_lib.sh, sourced above) runs the
+# user's SAVED worker + model tool-less — the SAME knobs the application round runs —
+# and prints ONLY the plain reply text on stdout (rc 0) or ONE scrubbed
+# "[text] FAILED (<worker>/<model>): <reason>" line on stderr (rc 65) or refuses
+# (rc 64). The timeout cap (WORKER_LIB_TEXT_TIMEOUT, default 180 s), the fresh temp
+# cwd outside the repo, the pi sandbox (empty agent dir, no tools/MCP/extensions/
+# skills/prompt templates/context files/themes, no session, default text mode), the
+# stdin-prompt delivery (a ~40 KB prompt never rides the command line) and the key
+# scrub are owned there.
 #
-# IMPORTANT: this function runs inside a `$(...)` command substitution upstream (the
-# caller captures its stdout). ANY backgrounded process that inherits that substitution's
-# pipe on its own stdout/stderr keeps the substitution blocked reading — waiting for EOF —
-# until THAT process exits too, even after the real command already finished. A first
-# version of this watcher used a single `sleep "$CALL_TIMEOUT_SECS"` with no redirection;
-# killing the watcher's own subshell after the real call finished left the `sleep` itself
-# orphaned (its true OS parent was the already-exited subshell, not the watcher pid we
-# killed), so it kept running — and kept holding that pipe open — for up to 180s per call,
-# making every invocation appear to hang even when the model answered in seconds. Fixed by
-# (a) redirecting the ENTIRE watcher job to /dev/null so no descendant of it can ever hold
-# that pipe open, and (b) polling with `kill -0` in 1s steps instead of one long `sleep`,
-# so terminating the watcher's pid actually stops the wait promptly.
-run_claude_call() {
-  # $1 = prompt file, $2 = envelope-out file, $3 = stderr-out file
-  local promptfile="$1" outfile="$2" errfile="$3"
-  local workdir
-  workdir="$(mktemp -d "${TMPDIR:-/tmp}/writer_call.XXXXXX")" || return 1
-  (
-    cd "$workdir" || exit 1
-    # --tools "" : no built-in tools available to the model — the writer only ever
-    # needs to emit text, and this is belt-and-braces against it trying to act.
-    # cwd isolation (fresh dir OUTSIDE the repo) keeps claude_applicator/CLAUDE.md
-    # (a full browser-automation routine) from being auto-discovered and leaking in.
-    "$CLAUDE_BIN" -p --model "$MODEL" --output-format json --tools "" \
-      < "$promptfile" > "$outfile" 2> "$errfile"
-  ) &
-  local cmd_pid=$!
-  (
-    waited=0
-    while kill -0 "$cmd_pid" 2>/dev/null && [[ $waited -lt $CALL_TIMEOUT_SECS ]]; do
-      sleep 1
-      waited=$((waited + 1))
-    done
-    kill -9 "$cmd_pid" 2>/dev/null
-    pkill -9 -P "$cmd_pid" 2>/dev/null
-  ) >/dev/null 2>&1 &
-  local watcher_pid=$!
-  wait "$cmd_pid" 2>/dev/null
-  local rc=$?
-  kill "$watcher_pid" 2>/dev/null
-  wait "$watcher_pid" 2>/dev/null
-  rm -rf "$workdir"
-  return $rc
+# Called IN-PROCESS with redirections (never inside a command substitution), so
+# TEXT_IDENTITY — the "<worker>/<model>" the argv was built for — survives into this
+# script's globals and lands in the envelope's "model" field. Its stderr (the FAILED
+# line, the keys-loaded log) flows to this script's stderr for the operator.
+run_model_call() {
+  # $1 = prompt file. Sets MODEL_RC, MODEL_REPLY (the plain reply text, rc 0 only)
+  # and MODEL_ID — in THIS shell when called at top level (the polish pass), but only
+  # in the subshell's copy when called inside call_and_parse's command substitution;
+  # the identity also lands in WORKROOT/last_identity.txt so the parent can read it
+  # back for the envelope's "model" field (sync_model_identity below).
+  local outfile="$WORKROOT/reply_$$_$RANDOM.txt"
+  TEXT_IDENTITY=""
+  text_worker < "$1" > "$outfile"
+  MODEL_RC=$?
+  MODEL_ID="${TEXT_IDENTITY:-}"
+  printf '%s' "$MODEL_ID" > "$WORKROOT/last_identity.txt"
+  MODEL_REPLY=""
+  if [[ "$MODEL_RC" -eq 0 ]]; then
+    MODEL_REPLY="$(<"$outfile")"
+  fi
+  return 0
 }
 
-# --- extract the model's answer JSON out of the --output-format json envelope, and
-# parse IT as JSON too (python3, not jq, so a shape problem prints a real message instead
-# of jq's terser errors). Prints the parsed inner object as compact JSON on success.
-# Exit codes: 0 = parsed cleanly; 1 = envelope OK but inner text isn't valid JSON
-# (caller should retry once with a firmer instruction); 2 = the model call itself failed
-# (envelope missing/invalid/is_error) — not something a "be more careful with JSON" retry
-# can fix.
-parse_envelope() {
-  # $1 = envelope file
-  python3 - "$1" <<'PY'
+# Read the identity of the last model call back after a command-substitution call
+# (call_and_parse): the subshell's MODEL_ID is gone, the file run_model_call wrote is
+# not. Empty when no call was attempted (validation errors) or the call was refused
+# before the argv was built — the envelope then carries no "model" field.
+sync_model_identity() {
+  MODEL_ID=""
+  [[ -s "$WORKROOT/last_identity.txt" ]] && MODEL_ID="$(<"$WORKROOT/last_identity.txt")"
+  return 0
+}
+
+# --- parse the model's REPLY TEXT (worker_lib.sh text returns it plain, fences and
+# all) as JSON — python3, not jq, so a shape problem prints a real message instead
+# of jq's terser errors. Prints the parsed inner object as compact JSON on success.
+# Exit codes: 0 = parsed cleanly; 1 = not valid JSON or missing the 'status' field
+# (the caller retries ONCE with a firmer instruction). The model call itself failing
+# is run_model_call's MODEL_RC — not something a retry can fix.
+parse_reply_json() {
+  # $1 = the reply text
+  W_REPLY="$1" python3 - <<'PY'
 import json
+import os
 import sys
 
-path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as fh:
-        envelope = json.load(fh)
-except Exception as exc:
-    print("envelope not valid JSON: {}".format(exc), file=sys.stderr)
-    sys.exit(2)
-
-if envelope.get("is_error"):
-    print("model call reported is_error: {}".format(envelope.get("subtype")), file=sys.stderr)
-    sys.exit(2)
-
-text = envelope.get("result")
-if not isinstance(text, str) or not text.strip():
-    print("envelope has no usable .result text", file=sys.stderr)
-    sys.exit(2)
-
-t = text.strip()
+t = os.environ.get("W_REPLY", "").strip()
 if t.startswith("```"):
     lines = t.split("\n")
     if lines and lines[0].startswith("```"):
@@ -305,42 +317,29 @@ if t.startswith("```"):
     if lines and lines[-1].strip().startswith("```"):
         lines = lines[:-1]
     t = "\n".join(lines).strip()
-
 try:
     obj = json.loads(t)
 except Exception as exc:
     print("model text is not valid JSON: {}".format(exc), file=sys.stderr)
     sys.exit(1)
-
 if not isinstance(obj, dict) or "status" not in obj:
     print("model JSON missing a 'status' field", file=sys.stderr)
     sys.exit(1)
-
 print(json.dumps(obj))
 PY
 }
 
-# --- like parse_envelope, but for the polish pass: the inner payload is PLAIN TEXT (the
-# edited draft), not JSON. Prints the text; exit 1 on any envelope problem. Defined at top
-# level like parse_envelope — a heredoc containing backtick fences must NOT sit inside a
-# $(...) substitution (bash's $() scanner trips on the backticks).
-parse_polish_envelope() {
-  # $1 = envelope file
-  python3 - "$1" <<'PY'
-import json
-import sys
+# --- like parse_reply_json, but for the polish pass: the payload is PLAIN TEXT (the
+# edited draft), not JSON. Strips optional code fences and prints the text. An empty
+# payload is not an error here — the caller's non-empty check decides. Defined at top
+# level like parse_reply_json — a heredoc containing backtick fences must NOT sit
+# inside a $(...) substitution (bash's $() scanner trips on the backticks).
+parse_reply_text() {
+  # $1 = the reply text
+  W_REPLY="$1" python3 - <<'PY'
+import os
 
-try:
-    with open(sys.argv[1], encoding="utf-8") as fh:
-        envelope = json.load(fh)
-except Exception:
-    sys.exit(1)
-if envelope.get("is_error"):
-    sys.exit(1)
-text = envelope.get("result")
-if not isinstance(text, str) or not text.strip():
-    sys.exit(1)
-t = text.strip()
+t = os.environ.get("W_REPLY", "").strip()
 if t.startswith("```"):
     lines = t.split("\n")
     if lines and lines[0].startswith("```"):
@@ -354,23 +353,23 @@ PY
 
 # --- run one full call+parse attempt, with the ONE built-in retry the contract calls for
 # when the model's text isn't parseable JSON. Sets RESULT_JSON on success (echoed via
-# stdout capture by the caller) and returns 0/1/2 same as parse_envelope.
+# stdout capture by the caller) and returns 0/1/2: 0 = parsed cleanly, 2 = the model call
+# itself failed (run_model_call's MODEL_RC — the [text] FAILED line already went to
+# stderr), 1 = the model's text was unparseable after the one retry.
 call_and_parse() {
   # $1 = prompt file to send
   local promptfile="$1"
-  local envelope="$WORKROOT/envelope_$$_$RANDOM.json"
-  local errfile="$WORKROOT/stderr_$$_$RANDOM.log"
-
-  run_claude_call "$promptfile" "$envelope" "$errfile"
   local parsed rc
-  parsed="$(parse_envelope "$envelope")"
+
+  run_model_call "$promptfile"
+  if [[ $MODEL_RC -ne 0 ]]; then
+    return 2
+  fi
+  parsed="$(parse_reply_json "$MODEL_REPLY")"
   rc=$?
   if [[ $rc -eq 0 ]]; then
     printf '%s' "$parsed"
     return 0
-  fi
-  if [[ $rc -eq 2 ]]; then
-    return 2
   fi
 
   # rc == 1: unparseable model text — ONE retry with a firmer instruction appended.
@@ -380,10 +379,11 @@ call_and_parse() {
     printf '\nOutput ONLY the raw JSON object, no fences, no commentary.\n'
   } > "$retry_prompt"
 
-  local envelope2="$WORKROOT/envelope2_$$_$RANDOM.json"
-  local errfile2="$WORKROOT/stderr2_$$_$RANDOM.log"
-  run_claude_call "$retry_prompt" "$envelope2" "$errfile2"
-  parsed="$(parse_envelope "$envelope2")"
+  run_model_call "$retry_prompt"
+  if [[ $MODEL_RC -ne 0 ]]; then
+    return 2
+  fi
+  parsed="$(parse_reply_json "$MODEL_REPLY")"
   rc=$?
   if [[ $rc -eq 0 ]]; then
     printf '%s' "$parsed"
@@ -396,8 +396,9 @@ call_and_parse() {
 build_prompt "" > "$PROMPT_FILE"
 RESULT_JSON="$(call_and_parse "$PROMPT_FILE")"
 CALL_RC=$?
+sync_model_identity
 if [[ $CALL_RC -eq 2 ]]; then
-  error_out "model call failed (see stderr capture under $WORKROOT before it's cleaned up)"
+  error_out "model call failed (the [text] FAILED line on stderr says why)"
 fi
 if [[ $CALL_RC -eq 1 ]]; then
   error_out "unparseable model output"
@@ -448,17 +449,19 @@ PY
 )"
 
 # --- DE-AI-IFY POLISH PASS ---
-# Second model call: the de-ai-ify skill edits the draft (dash habits, antithesis,
-# tricolons, hedging, connective tissue) without touching facts. Edit-only by
-# construction: this call never sees the QA bank or the JD — only the draft plus the
+# Second model call: the shipped STYLE_RULES.md edits the draft (dash habits,
+# antithesis, tricolons, hedging, connective tissue) without touching facts. Edit-only
+# by construction: this call never sees the QA bank or the JD — only the draft plus the
 # style contract — so it CANNOT introduce a fact the draft didn't already contain.
 # Any failure keeps the original draft: the pass can improve or no-op, never block.
+# The rules ship with the product (STYLE_RULES.md next to this script); missing file →
+# "skipped_no_rules" (the draft stands unpolished).
 POLISH_STATE=""
-if [[ -s "$DEAIIFY_SKILL" ]]; then
+if [[ -s "$STYLE_RULES" ]]; then
   POLISH_PROMPT="$WORKROOT/polish_prompt.txt"
   {
     printf 'You are editing a short job-application text written by %s so it reads as natural human writing. Apply this style contract:\n\n' "$USER_FULL_NAME"
-    cat "$DEAIIFY_SKILL"
+    cat "$STYLE_RULES"
     printf '\n=== HARD RULES (these override the contract above wherever they conflict) ===\n'
     printf -- '- EDIT ONLY: do not add, remove, or change any fact, number, product name, employer, date, or claim.\n'
     printf -- '- ZERO em dashes (U+2014) and ZERO en dashes (U+2013) in the output. This is stricter than the contract above and absolute.\n'
@@ -468,12 +471,9 @@ if [[ -s "$DEAIIFY_SKILL" ]]; then
     printf '\n=== TEXT TO EDIT ===\n'
     printf '%s\n' "$ANSWER_TEXT"
   } > "$POLISH_PROMPT"
-  POLISH_ENVELOPE="$WORKROOT/polish_envelope.json"
-  POLISH_ERRFILE="$WORKROOT/polish_stderr.log"
-  run_claude_call "$POLISH_PROMPT" "$POLISH_ENVELOPE" "$POLISH_ERRFILE"
-  POLISHED_TEXT="$(parse_polish_envelope "$POLISH_ENVELOPE")"
-  POLISH_RC=$?
-  if [[ $POLISH_RC -eq 0 && -n "${POLISHED_TEXT// /}" ]]; then
+  run_model_call "$POLISH_PROMPT"
+  POLISHED_TEXT="$(parse_reply_text "$MODEL_REPLY")"
+  if [[ $MODEL_RC -eq 0 && -n "${POLISHED_TEXT// /}" ]]; then
     # Sanity: an edit pass returns roughly the same amount of text. A collapse to under
     # half the draft's words means the model commented or refused instead of editing.
     DRAFT_WORDS="$(W_TEXT="$ANSWER_TEXT" python3 -c 'import os; print(len(os.environ["W_TEXT"].split()))')"
@@ -488,7 +488,7 @@ if [[ -s "$DEAIIFY_SKILL" ]]; then
     POLISH_STATE="failed_kept_draft"
   fi
 else
-  POLISH_STATE="skipped_no_skill"
+  POLISH_STATE="skipped_no_rules"
 fi
 
 # --- EM-DASH / EN-DASH GUARD ---
@@ -547,7 +547,7 @@ WORD_COUNT="$(W_TEXT="$ANSWER_TEXT" python3 -c 'import os; print(len(os.environ[
 
 # --- letter PDF renderer (cv-builder's proven pattern: headless Chrome with a throwaway
 # temp profile — no CDP, so it can never collide with the Chrome-Agent session — plus the
-# same poll-then-kill watchdog shape as run_claude_call, because headless Chrome does NOT
+# same poll-then-kill watchdog shape as worker_lib.sh's text watcher, because headless Chrome does NOT
 # self-exit after --print-to-pdf and an orphaned watcher must never hold stdout open).
 render_letter_pdf() {
   # $1 = destination .pdf; renders $ANSWER_TEXT through letter_template.html, filling

@@ -1,107 +1,357 @@
 {% extends "layout.html" %}
 {% block title %}Schedule — Job Apply{% endblock %}
+{% block main_class %} content-broad{% endblock %}
 {% block content %}
 <h1>Schedule</h1>
 
 {% if test_mode %}
-  <div class="banner warn">APP_TEST=1 is set — the launchd install step is stubbed (nothing real runs). Used for automated testing only.</div>
+  <div class="banner warn">APP_TEST=1 is set — the launchd install/uninstall steps are stubbed (nothing real runs). Used for automated testing only.</div>
 {% endif %}
 
-{% if result %}
-  <div class="banner {{ 'ok' if result.ok else 'bad' }}">
-    {% if result.errors %}
-      <strong>Please fix the following:</strong>
-      <ul>{% for e in result.errors %}<li>{{ e }}</li>{% endfor %}</ul>
-    {% else %}
-      <strong>{{ 'Schedule saved and installed.' if result.ok else 'Something failed — see the log below.' }}</strong>
-      {% if not result.ok and result.log %}<pre class="log">{{ result.log }}</pre>{% endif %}
-    {% endif %}
-  </div>
-{% endif %}
-
-{% if toggle_result %}
-  <div class="banner {{ 'ok' if toggle_result.ok else 'bad' }}">{{ toggle_result.message or toggle_result.stdout or ('Paused.' if toggle_result else 'Resumed.') }}</div>
-{% endif %}
-
+{# 5.1 — the on/off status card. Installed: the Home check mark + one line + a
+   quiet "Turn off". Off: "Daily run is off" + "Activate", enabled only when the
+   SAME three readiness truths as Home are done (the server re-checks on POST). #}
+{# RESP-001: the run-control pair (status · settings) sits side by side on wide
+   windows, stacks on small ones — the same .card-grid arrangement as Home's. #}
+<div class="card-grid">
 <div class="card">
-  <div class="card-head">Daily run — {{ "running daily at " ~ run_time if agents.apply.loaded else ("PAUSED" if agents.apply.installed else "not installed yet") }}</div>
-  {% if agents.apply.installed %}
-  <div class="checklist">
-    <span class="status-badge {{ 'ok' if agents.apply.loaded else 'warn' }}">{{ 'On' if agents.apply.loaded else 'Paused' }}</span>
-    <div style="flex:1">
-      <form method="post" action="{{ url_for('schedule_toggle') }}" style="margin:0;">
-        <input type="hidden" name="turn" value="{{ 'off' if agents.apply.loaded else 'on' }}">
-        <button type="submit" class="btn small {{ 'secondary' if agents.apply.loaded else 'primary' }}">
-          {{ '⏸ Pause the daily run' if agents.apply.loaded else '▶ Resume the daily run' }}
-        </button>
-      </form>
-      <p class="note" style="margin:8px 0 0;">Pausing keeps everything installed — it just
-      switches the schedule off. The health watchdog stays on and keeps watching.</p>
+  {% if activate_result and not activate_result.ok %}
+    {# ERRORS-001: ONE plain sentence; the raw install output only in Details. #}
+    <div class="banner bad">
+      <span class="banner-line">{{ activate_result.message }}</span>
+      {% if activate_result.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ activate_result.details }}</pre></details>{% endif %}
     </div>
-  </div>
-  {% else %}
-  <p class="note">No schedule from this copy is installed yet — save &amp; install it below.
-  {% if agents.health.installed %}(A schedule from ANOTHER copy of the pipeline exists on this Mac account; this app won't touch it.){% endif %}</p>
   {% endif %}
-  <hr class="section-divider">
-  <div class="grid-3">
-    <div class="stat">
-      <div class="status-line">
-        <span class="status-badge {{ 'ok' if health.apply.ok_today else 'bad' }}">●</span>
-        <strong>Last daily run</strong>
-      </div>
-      <div class="stat-sub">{{ health.apply.last_ok_end or 'no run recorded yet' }}{% if health.apply.last_rc not in (None, 0) %} <span class="bad">(last rc={{ health.apply.last_rc }})</span>{% endif %}</div>
+  {% if turnoff_result and not turnoff_result.ok %}
+    {# ERRORS-001: ONE plain sentence; the uninstaller's step lines only in Details. #}
+    <div class="banner bad">
+      <span class="banner-line">{{ turnoff_result.message }}</span>
+      {% if turnoff_result.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ turnoff_result.details }}</pre></details>{% endif %}
     </div>
-    <div class="stat">
-      <div class="status-line">
-        <span class="status-badge {{ 'ok' if not health.sweep.stale else 'warn' }}">●</span>
-        <strong>Mail sweep</strong>
-      </div>
-      <div class="stat-sub">{{ health.sweep.last_ok_end or 'never' }}{% if health.sweep.age_hours is not none %} · {{ health.sweep.age_hours }}h ago{% endif %}</div>
+  {% endif %}
+  {% if schedule_installed %}
+    <div class="sched-status-row">
+      <span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="sched-status-text">Daily run installed — runs every day at {{ run_time }}</span>
+      <form method="post" action="{{ url_for('schedule_turn_off') }}">
+        <button type="submit" class="btn small secondary">Turn off</button>
+      </form>
     </div>
-    <div class="stat">
-      <div class="status-line">
-        <span class="status-badge {{ 'ok' if agents.health.loaded else 'warn' }}">●</span>
-        <strong>Health watchdog</strong>
-      </div>
-      <div class="stat-sub">{{ 'watching (09:00 daily)' if agents.health.loaded else 'not loaded' }}</div>
+  {% else %}
+    <div class="sched-status-row">
+      <span class="home-check todo" aria-hidden="true"></span>
+      <span class="sched-status-text">Daily run is off</span>
+      <form method="post" action="{{ url_for('schedule_activate') }}">
+        <button type="submit" class="btn" {{ 'disabled' if not can_activate }}>Activate</button>
+      </form>
     </div>
-  </div>
+    {% if not can_activate %}
+      <div class="sched-missing">
+        {% for hint in missing_hints %}<span class="note">{{ hint }}</span>{% endfor %}
+      </div>
+    {% endif %}
+  {% endif %}
 </div>
 
+{# 5.4–5.8 — the settings card: always visible and editable, before AND after
+   activation. Every change saves itself (5.8 — no "Save & install" button): the
+   page's JS posts the form on change and shows a little "Saved" next to the
+   changed field; without JS the same form posts plainly (the <noscript> Save).
+   A time change while installed re-installs server-side in the same request. #}
 <div class="card">
-  <form method="post" action="{{ url_for('schedule_save') }}">
-    <div class="grid-2">
-      <div class="field">
-        <label for="run_time">Daily run time<span class="info" tabindex="0">ⓘ<span class="tip">24-hour local time. The pipeline runs once a day at this time on this Mac — keep the Mac awake for it with the switch on Home.</span></span></label>
-        <input type="time" id="run_time" name="run_time" value="{{ run_time }}" required>
+  <div class="card-head"><h2>Settings</h2></div>
+  {% if settings_saved %}<div class="banner ok">Saved.</div>{% endif %}
+  {% if settings_errors %}
+    <div class="banner bad"><ul>{% for e in settings_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+  {% endif %}
+  <p class="note">Every change saves itself.</p>
+  <form method="post" action="{{ url_for('schedule_settings') }}" id="schedule-settings">
+    <div class="field">
+      <label for="run-hour">Daily run time</label>
+      <div class="time-selects">
+        <select id="run-hour" name="run_hour" aria-label="Run time — hour (24-hour)">
+          {% for h in hours %}
+          <option value="{{ h }}" {{ 'selected' if h == run_hour }}>{{ h }}</option>
+          {% endfor %}
+        </select>
+        <select id="run-minute" name="run_minute" aria-label="Run time — minute">
+          {% for m in run_minutes %}
+          <option value="{{ m }}" {{ 'selected' if m == run_minute }}>{{ m }}</option>
+          {% endfor %}
+        </select>
       </div>
-      <div class="field">
-        <label for="max_applies">Max applications per run<span class="info" tabindex="0">ⓘ<span class="tip">How many applications one daily run may send. Start small (3) and raise it once you trust the results. A separate rolling 24-hour cap also bounds the total.</span></span></label>
-        <input type="number" id="max_applies" name="max_applies" min="1" value="{{ max_applies }}" required>
-      </div>
+      <p class="help">We recommend 4:00 — you start the day with the applications and a report.</p>
+      <span class="save-note" id="save-note-time" aria-live="polite"></span>
     </div>
     <div class="field">
-      <label for="mode">Mode<span class="info" tabindex="0">ⓘ<span class="tip">prepare fills every application up to the final Submit screen and stops for you to review — nothing is ever sent. live actually submits. Start in prepare; switch to live once you've reviewed a few prepared applications.</span></span></label>
-      <select id="mode" name="mode">
-        <option value="prepare" {{ 'selected' if mode == 'prepare' }}>prepare — fill everything, never submit</option>
-        <option value="live" {{ 'selected' if mode == 'live' }}>live — actually submit applications</option>
+      <label for="max-applies">Applications per run</label>
+      <select id="max-applies" name="max_applies">
+        {% for n in range(1, 11) %}
+        <option value="{{ n }}" {{ 'selected' if n == max_applies }}>{{ n }}</option>
+        {% endfor %}
       </select>
+      <span class="save-note" id="save-note-max" aria-live="polite"></span>
     </div>
-    {% if not ready %}
-      <div class="banner warn">
-        <strong>Still missing before the schedule can run for real:</strong>
-        <ul>
-          {% for item in readiness_items if not item.ok %}
-            <li><a href="{{ item.href }}">{{ item.label }}</a></li>
-          {% endfor %}
-        </ul>
-      </div>
-    {% endif %}
-    <div class="actions-row">
-      <button type="submit" class="btn" {{ 'disabled' if not ready }}>Save &amp; install schedule</button>
-      {% if installed_plists %}<span class="note">{% if schedule_installed_user %}Daily schedule is installed for {{ schedule_installed_user }}.{% else %}Daily schedule is installed on this Mac.{% endif %}{% if legacy_schedule_installed %} A schedule from the version before logins is still installed; it uses the files from before logins.{% endif %}</span>{% endif %}
-    </div>
+    <fieldset class="mode-field">
+      <legend>Mode</legend>
+      <label class="mode-option">
+        <input type="radio" name="mode" value="prepare" {{ 'checked' if mode == 'prepare' }}>
+        <span><strong>Prepare</strong> — fills everything, never submits; you review before submitting</span>
+      </label>
+      <label class="mode-option">
+        <input type="radio" name="mode" value="live" {{ 'checked' if mode == 'live' }}>
+        <span><strong>Live</strong> — submits the applications directly.</span>
+      </label>
+      <span class="save-note" id="save-note-mode" aria-live="polite"></span>
+    </fieldset>
+    <noscript><div class="actions-row"><button type="submit" class="btn secondary">Save</button></div></noscript>
   </form>
 </div>
+</div><!-- /card-grid (status · settings) -->
+
+{# RESP-001: the companion pair (Email · Writer) does the same. #}
+<div class="card-grid">
+{# 5.2/5.5 — the Gmail card (step-2 second follow-up, owner feedback). Title row:
+   the gmail.svg logo + "Email (Gmail)" on the LEFT; the status sits on the RIGHT,
+   the same placement the Writer card's right-side status uses — ready → the Home
+   done-mark + "Gmail connected and ready" (body: the sorting-AI line + ONE muted
+   "Connected: <address>"; NO status line, NO "Last test", NO button); a connected
+   address that is not the profile's identity.email_external → "Check your Gmail" +
+   the mismatch message + "Set up Gmail" (reconnects); otherwise the empty mark +
+   "Not set up" + the explanation (with the Gmail-domain advice line when the
+   profile email is not Gmail), the ONE hint for the first missing piece / last
+   failure, and the button. While the ONE-click setup runs, the right side shows
+   the shared spinner next to the current step in plain words and the button is
+   disabled. Never tokens or subjects; the connected address shows only here, on
+   the user's own page, and lives only in app_state. #}
+<div class="card">
+  <div class="card-head">
+    <h2 class="gmail-title"><img src="{{ url_for('static', path='logos/gmail.svg') }}?v={{ static_version }}" alt="" width="18" height="18">Email (Gmail)</h2>
+    <span class="gmail-side {{ '' if gmail_setup_running else ('ready' if gmail_ready else ('mismatch' if gmail_mismatch else '')) }}" id="gmail-line" data-running="{{ '1' if gmail_setup_running else '' }}">
+      {% if gmail_setup_running %}
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="gmail-side-text" id="gmail-side-text" aria-live="polite">{{ gmail_setup_step or 'Setting up Gmail…' }}</span>
+      {% elif gmail_ready %}
+      <span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="gmail-side-text">Gmail connected and ready</span>
+      <span class="vh">Done</span>
+      {% elif gmail_mismatch %}
+      <span class="home-check todo" aria-hidden="true"></span>
+      <span class="gmail-side-text">Check your Gmail</span>
+      <span class="vh">Not done</span>
+      {% else %}
+      <span class="home-check todo" aria-hidden="true"></span>
+      <span class="gmail-side-text">Not set up</span>
+      <span class="vh">Not done</span>
+      {% endif %}
+    </span>
+  </div>
+  <div class="run-detail gmail-who">
+    {% if gmail_badge.logo %}<img class="{{ gmail_badge.logo_class }}" src="{{ url_for('static', path='logos/' ~ gmail_badge.logo) }}?v={{ static_version }}" alt="" width="18" height="18">{% endif %}
+    <span>Sorts your mail with {{ gmail_badge.name }}</span>
+  </div>
+  {% if not gmail_setup_running %}
+    {% if gmail_ready %}
+      {% if gmail_address %}<p class="note gmail-connected">Connected: {{ gmail_address }}</p>{% endif %}
+    {% elif gmail_mismatch %}
+    <p class="note gmail-mismatch">The connected Gmail ({{ gmail_address }}) is not the email in your profile ({{ profile_email }}). Job sites send codes to your profile email, so the app cannot read them. Use the same address in both, or connect the right Gmail.</p>
+    {% else %}
+    <p class="note gmail-explain">Connect your Gmail so the app can read the codes job sites send you and sort their replies. No Gmail yet? Create one for your job applications — it makes applying work better for you.</p>
+      {% if gmail_advice %}
+    <p class="note gmail-advice">Your profile email is not a Gmail address. The app can only read Gmail — we recommend creating a Gmail for your applications and using it in your profile.</p>
+      {% endif %}
+    <p class="note gmail-hint">{{ gmail_hint }}</p>
+    {% endif %}
+  {% endif %}
+  {% if not gmail_ready %}
+  <form method="post" action="{{ url_for('schedule_gmail_setup') }}">
+    <button type="submit" class="btn" {{ 'disabled' if gmail_setup_running }}>Set up Gmail</button>
+  </form>
+  {% endif %}
+  {% if gmail_setup and not gmail_mismatch %}
+    {# ERRORS-001: the ONE end message — plain when the reason was plain; a raw
+       one (a library error) becomes the step's plain sentence, raw in Details. #}
+    {% if gmail_setup.ok %}
+    <div class="banner ok gmail-result"><span class="banner-line">{{ gmail_setup.message }}</span></div>
+    {% else %}
+    <div class="banner bad gmail-result">
+      <span class="banner-line">{{ gmail_setup.message }}</span>
+      {% if gmail_setup.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ gmail_setup.details }}</pre></details>{% endif %}
+    </div>
+    {% endif %}
+  {% endif %}
+</div>
+
+{# 5.3 — the writer card: which AI writes (the same short name + logo as Home's
+   run details) + ONE test call in a background thread; the 3 s poller below
+   follows it. The last result is stored in app_state, so it survives a reload. #}
+<div class="card">
+  <div class="card-head">
+    <h2>Writer</h2>
+    <span class="status-line {{ writer_line_class }}" id="writer-line" data-running="{{ '1' if writer_running else '' }}">
+      <span class="dot"></span><span id="writer-status-text" aria-live="polite">{{ writer_line_text }}</span>
+    </span>
+  </div>
+  <div class="run-detail writer-who">
+    {% if writer_badge.logo %}<img class="{{ writer_badge.logo_class }}" src="{{ url_for('static', path='logos/' ~ writer_badge.logo) }}?v={{ static_version }}" alt="" width="18" height="18">{% endif %}
+    <span>Writes with {{ writer_badge.name }}</span>
+  </div>
+  <form method="post" action="{{ url_for('schedule_writer_test') }}">
+    <button type="submit" class="btn secondary" id="writer-btn" {{ 'disabled' if writer_running }}>Test the writer</button>
+  </form>
+  <div id="writer-result">
+    {% if writer_test and writer_test.status == 'answered' and writer_test.ok %}
+      <p class="writer-result">{{ writer_test.text }}</p>
+      {% if writer_test.model %}<p class="note writer-by">written by {{ writer_test.model }}</p>{% endif %}
+    {% elif writer_test and writer_test.status == 'skip' %}
+      <p class="note writer-skip">{{ writer_test.reason or 'No reason given' }}</p>
+    {% elif writer_test and writer_test.status == 'error' %}
+      {# ERRORS-001: ONE plain sentence (the saved AI's own mapping); the raw
+         reason only in the closed Details block. #}
+      <p class="note bad writer-error">{{ writer_error.message if writer_error else (writer_test.reason or 'The writer test failed. Try again.') }}</p>
+      {% if writer_error and writer_error.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ writer_error.details }}</pre></details>{% endif %}
+    {% endif %}
+  </div>
+</div>
+</div><!-- /card-grid (email · writer) -->
+{% endblock %}
+
+{% block scripts %}
+<script>
+// The Gmail setup poller — the writer-test pattern: polls GET /schedule/gmail-setup
+// every 3 s ONLY while a setup is running, shows the current step in plain words
+// next to the spinner (textContent only — reasons come from the engine, never
+// trusted as HTML), and reloads the page when it ends so the server-rendered right
+// side, button and the ONE end message take over.
+(function () {
+  var line = document.getElementById('gmail-line');
+  if (!line || line.getAttribute('data-running') !== '1') { return; }
+  var text = document.getElementById('gmail-side-text');
+  var STEPS = { signin_wait: 'Waiting for the Google sign-in in your browser…',
+                reader_install: 'Installing the email reader…',
+                gmail_test: 'Testing Gmail…' };
+  function poll() {
+    fetch('/schedule/gmail-setup', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.running) {
+          if (text) { text.textContent = STEPS[d.step] || 'Setting up Gmail…'; }
+          setTimeout(poll, 3000);
+          return;
+        }
+        window.location.reload();
+      })
+      .catch(function () { setTimeout(poll, 4000); });  // server may be restarting
+  }
+  poll();
+})();
+</script>
+<script>
+// PAGES-001 5.8 — the settings card saves itself (no save button). Any change
+// posts the WHOLE form to /schedule/settings as a fetch; the server answers JSON
+// (without JS the same form posts plainly — the <noscript> Save button — and the
+// answer comes back as a flash). A time change while the schedule is installed
+// re-installs server-side in that same request; this page only confirms "Saved".
+// One request at a time; a change made while one is in flight re-saves after it.
+(function () {
+  var form = document.getElementById('schedule-settings');
+  if (!form) { return; }
+  var NOTES = { run_hour: 'save-note-time', run_minute: 'save-note-time',
+                max_applies: 'save-note-max', mode: 'save-note-mode' };
+  var busy = false;
+  var pending = null;
+
+  function save(field) {
+    var note = document.getElementById(NOTES[field] || '');
+    if (busy) { pending = field; return; }
+    busy = true;
+    if (note) { note.textContent = 'Saving…'; }
+    fetch(form.action, {
+      method: 'POST',
+      body: new FormData(form),
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (r) { return r.json(); })
+      .then(function (d) {
+        busy = false;
+        if (note) {
+          note.textContent = d.ok ? 'Saved'
+            : (d.errors && d.errors.length ? d.errors[0] : 'Not saved.');
+        }
+        if (pending) { var next = pending; pending = null; save(next); }
+      })
+      .catch(function () {
+        busy = false;
+        if (note) { note.textContent = 'Not saved — try again.'; }
+      });
+  }
+
+  form.addEventListener('change', function (e) {
+    var name = e.target && e.target.name;
+    if (name && NOTES[name]) { save(name); }
+  });
+})();
+</script>
+<script>
+// PAGES-001 5.3 — the writer test runs in a background thread (write.sh takes
+// ~45 s with GLM). Polls GET /schedule/writer-test every 3 s ONLY while a test is
+// running, then renders the stored result in place — textContent only (the text
+// comes from a model, never trusted as HTML). The same result is server-rendered
+// on any reload, so this poller is only for the wait.
+(function () {
+  var line = document.getElementById('writer-line');
+  var text = document.getElementById('writer-status-text');
+  if (!line || !text || line.getAttribute('data-running') !== '1') { return; }
+  var box = document.getElementById('writer-result');
+  var btn = document.getElementById('writer-btn');
+
+  function el(tag, cls, content) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (content !== undefined && content !== null) { e.textContent = content; }
+    return e;
+  }
+
+  function renderResult(r) {
+    if (!box) { return; }
+    while (box.firstChild) { box.removeChild(box.firstChild); }
+    if (!r) { return; }
+    if (r.status === 'answered' && r.ok) {
+      box.appendChild(el('p', 'writer-result', r.text));
+      if (r.model) { box.appendChild(el('p', 'note writer-by', 'written by ' + r.model)); }
+    } else if (r.status === 'skip') {
+      box.appendChild(el('p', 'note writer-skip', r.reason || 'No reason given'));
+    } else {
+      box.appendChild(el('p', 'note bad writer-error', r.reason || 'No reason given'));
+    }
+  }
+
+  function poll() {
+    fetch('/schedule/writer-test', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.running) { setTimeout(poll, 3000); return; }
+        var r = d.result;
+        if (!r) {
+          line.className = 'status-line off';
+          text.textContent = 'Not tested yet';
+        } else if (r.status === 'answered' && r.ok) {
+          line.className = 'status-line on';
+          text.textContent = 'Writer test ok';
+        } else if (r.status === 'skip') {
+          line.className = 'status-line off';
+          text.textContent = 'Writer skipped the test';
+        } else {
+          line.className = 'status-line bad';
+          text.textContent = 'The writer test failed';
+        }
+        renderResult(r);
+        if (btn) { btn.disabled = false; }
+      })
+      .catch(function () { setTimeout(poll, 4000); });  // server may be restarting
+  }
+
+  poll();
+})();
+</script>
 {% endblock %}

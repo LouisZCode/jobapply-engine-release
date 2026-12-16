@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -47,6 +48,15 @@ DEFAULT_STATE = {
     # shown in the pre-fill banner. Cleared on a successful profile save.
     "profile_draft": None,
     "profile_draft_source": "",
+    # SYSCHECK-001 (2026-12-03): the app-open system check's last answer — the contract
+    # payload {at, ok, checks} of actions.system_check(). Kept in memory in
+    # server._SYSCHECK too; this copy is what survives a restart until the new
+    # process's startup check overwrites it.
+    "system_check": None,
+    # SYSCHECK-001: the Claude connection's probe-tools verdict ({ok, line, at}) — set
+    # only when a Claude probe (a real call) succeeded, cleared with the connection on
+    # Disconnect. A key connection's verdict lives inside its key_test_results record.
+    "claude_tools": None,
 }
 
 
@@ -70,10 +80,20 @@ def save_state(state):
         fh.write("\n")
 
 
+# SYSCHECK-001: app_state.json is now written from a BACKGROUND THREAD too (the
+# startup system check), not only from request handlers — so the load-modify-write
+# in update_state needs to be atomic within this one process, or a route's write
+# landing while the thread saves would be silently lost (seen live in the tests:
+# the door's "Not now" dismissal vanished again). One lock, every writer funnels
+# through update_state.
+_STATE_LOCK = threading.Lock()
+
+
 def update_state(**kwargs):
-    state = load_state()
-    state.update(kwargs)
-    save_state(state)
+    with _STATE_LOCK:
+        state = load_state()
+        state.update(kwargs)
+        save_state(state)
     return state
 
 

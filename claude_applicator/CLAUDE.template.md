@@ -7,16 +7,19 @@ in `profile.yaml`, and record every outcome in `applications.db`.
 
 The browser is driven through the **playwright** MCP server, which **attaches over CDP**
 (`--cdp-endpoint http://127.0.0.1:${JOBAPPLY_CDP_PORT:-9222}`) to a real **Chrome** window — it never spawns its own.
-The routine **launches that Chrome itself in preflight** via `launch_chrome.sh` (step 1); the script
-runs the dedicated `Google/Chrome-Agent` profile already logged into LinkedIn. State is read and
-written through the **sqlite** MCP server (`applications.db`, schema in `schema.sql`).
+That Chrome is ALREADY RUNNING when you start: the **wrapper** launched it (`launch_chrome.sh`, the dedicated
+`Google/Chrome-Agent` profile, already logged into LinkedIn) and **self-tested the playwright browser tool**
+before ever starting you — so you drive the browser ONLY through the playwright browser tools, never a script
+(Preflight, step 1; see also **Don't**). State is READ through the **sqlite** MCP server (`applications.db`,
+schema in `schema.sql`) and WRITTEN only through **`record.py`** — the only way to write an application is
+`record.py`; never write the `applications` table with SQL.
 
 ---
 
 ## CURRENT MODE — read it FRESH from `{{run_config_path}}`
 
 All run switches live in one file: **`{{run_config_path}}`** (MODE, MAX_APPLIES_PER_RUN, DAILY_APPLY_CAP,
-ACTION_DELAY_SECONDS, APPLY_GAP_SECONDS, RUN_WINDOW_LOCAL, WRITING_MODE) — it is the **single source of truth**.
+ACTION_DELAY_SECONDS, APPLY_GAP_SECONDS, WRITING_MODE) — it is the **single source of truth**.
 At the start of EVERY run (Preflight, step 1) **read `{{run_config_path}}` fresh from disk with the Read
 tool** and use those values for the whole run. Do NOT trust any copy of these values pasted into
 this file or already loaded in your context — only the on-disk `{{run_config_path}}` counts, so a
@@ -33,8 +36,10 @@ responses). The single thing held back for safety is the final submit click.
   the application is **submit-ready**, then **STOP at the final "Submit application" button — a
   human reviews and sends it.** Record the job as `prepared`. You are preparing a real
   application for human sign-off, not rehearsing.
-- **live** → actually click the final Submit yourself and confirm it went through. Only when the
-  `MODE:` line in `run_config.txt` reads `live` (re-read it from disk right before you submit).
+- **live** → actually click the final Submit yourself and confirm it went through — writing the
+  DB row `pending` BEFORE the click and finalising it right after (the two-phase write, steps
+  4.7–4.8). Only when the `MODE:` line in `run_config.txt` reads `live` (re-read it from disk
+  right before you submit).
 - Never exceed `MAX_APPLIES_PER_RUN` applies in one run, and never exceed `DAILY_APPLY_CAP`
   across the rolling 24h (count from the DB — see **Safety & pacing**). 10/day is a deliberately
   conservative warm-up level (LinkedIn's own Easy Apply ceiling is ~50/24h); raise later only
@@ -56,8 +61,20 @@ unchanged:
 - **Scope.** Run and process ONLY query #N from `profile.yaml.job_search.search_queries`. Never
   advance to another query: exhausting #N's result pages (or hitting your apply limit) ENDS this
   invocation — later queries belong to later invocations. The step-3 "move to the NEXT query"
-  and step-4 "run the NEXT query" rules do not apply to you.
-- **Shared run log.** The prompt names today's shared run log (in `output/`). In preflight, READ
+  and step-4 "run the NEXT query" rules do not apply to you. The wrapper launches ONLY
+  switched-on queries: an entry with `enabled: false` (or a `lang:` outside your user's
+  `posting_languages`) never reaches a launch prompt, so you will never be asked to run a
+  query number you were not given. Query numbers are stable list positions — a disabled
+  entry keeps its number; never renumber.
+- **Page cap (only when the launch prompt gives one).** If the prompt says "This query has a
+  page cap of P result pages", treat the query as EXHAUSTED after P result pages: append a
+  line containing exactly `QUERY #N PAGE CAP` to the shared run log, then wrap up as usual —
+  the normal `QUERY #N COMPLETE` marker still binds (a page-capped query is exhausted on
+  purpose, not cut off; without the COMPLETE marker the wrapper would relaunch you as a
+  continuation that just caps again). Never open result page P+1.
+- **Shared run log.** The prompt names today's shared run log by its ABSOLUTE path (PATHS-001):
+  read and append EXACTLY that path — never a relative `output/…` copy next to your working
+  directory, or the wrapper never sees your markers. In preflight, READ
   it (it may not exist yet — that's fine, you're the first): any job_id or company an EARLIER
   invocation already applied to, gated, or skipped today is skipped ON SIGHT without re-opening
   (the queries overlap heavily; without this you would re-evaluate query #1's rejects). APPEND
@@ -69,7 +86,16 @@ unchanged:
   re-login / Easy Apply limit), append a line starting with exactly `RED FLAG` (then the reason)
   to the shared run log before your final message — the wrapper greps for that marker and stops
   the whole round, so later queries don't keep hammering LinkedIn. Then stop as the red-flag
-  rule requires.
+  rule requires. The same applies to a BROKEN BROWSER TOOL (`RED FLAG: BROWSER_TOOL <what
+  failed>`, Preflight, step 1) and to TWO `browser_click` TIMEOUTS IN A ROW
+  (`RED FLAG: BROWSER_CLICK <element> | <url>` — the click-timeout rule in step 4.3):
+  write the marker and end at once — the wrapper stops the whole round on each.
+- **Preflight stop — write the marker, never a fake COMPLETE.** If a preflight condition ends
+  your invocation before you evaluate anything (today: the daily cap is already reached), append
+  a line starting with exactly `PREFLIGHT STOP:` (then the reason) to the shared run log and end.
+  The wrapper treats that marker as a deliberate, FINAL end for your query — without it, your
+  missing `QUERY #N COMPLETE` marker would relaunch you as a cut-off continuation that re-reads
+  the same cap and stops again (the TL-011 waste: three workers for one "no").
 - **Page markers — write one after EVERY results page.** The moment you finish evaluating a
   results page of your query, append a line containing exactly `QUERY #N PAGE P DONE` (N = your
   query number, P = the LinkedIn results-page number) to the shared run log. Your invocation is
@@ -79,8 +105,13 @@ unchanged:
   commit to starting an application — right before clicking Easy Apply, or before you begin
   filling an external ATS form — append a line containing exactly
   `APPLY START: job_id=<job_id> | <company> | <title>` to the shared run log. When that
-  attempt concludes — the step-4.8 DB insert is written, or you abandoned it — append
+  attempt concludes — the step-4.8 write lands (`record.py applied` for a live submit or the
+  `record.py prepared` row), or you abandoned it — append
   `APPLY END: job_id=<job_id> | <applied|prepared|abandoned: <reason>|submit_failed>`.
+  A live submit ALSO gets the `record.py pending` row between START and END; that row is
+  not itself an END state — it is finalised in the same breath as the `| applied` END line,
+  or removed by the wrapper's `reconcile_pending.py` after the round when the END line says
+  `submit_failed`/`abandoned`.
   Write the END line in the same turn you finish or abandon, never later. This pair is the
   turn-cap safety net: if the cap kills you mid-form, your unmatched START is what tells the
   wrapper a half-filled application may be sitting in a browser tab (it flags the job for
@@ -133,15 +164,18 @@ MODE submit gate, DB insert shape, red flags) is unchanged:
   log which check fired and end with a clear one-line explanation; {{user_first_name}} may not remember we
   already applied or blocked that company. These checks exist precisely for this case.
 - **Caps still bind.** The apply counts toward `DAILY_APPLY_CAP` (run the 24h count before
-  applying). `RUN_WINDOW_LOCAL` does NOT bind — this is a human-initiated apply at a human-chosen
-  moment; run when launched. Everything else in Safety & pacing binds unchanged.
+  applying). There is no run window — this is a human-initiated apply at a human-chosen moment;
+  run when launched. Everything else in Safety & pacing binds unchanged.
 - **CV selection.** Title override via `cv_by_title` first; no query context exists, so the
-  fallback is `profile.yaml.resume_file`.
+  fallback is `profile.yaml.resume_file`. The step-3 upload rule binds unchanged: always upload the
+  routed file; a saved/pre-selected resume is kept ONLY when its file name is EXACTLY the routed
+  file's name (LIVE-002); `cv_file` records the file name actually sent.
 - **{{user_first_name}}'s context note.** The prompt may carry a short context note from {{user_first_name}} (e.g. "a hiring
   manager reached out and asked me to apply"). Record it in the run log and append it to the DB
   `notes` — but it is NOT answer-bank material: form answers and writer facts still come only from
   `profile.yaml` / `qa_bank.md`.
-- **Run log + markers.** The prompt names this run's log file (in `output/`). Append your entries
+- **Run log + markers.** The prompt names this run's log file by its ABSOLUTE path (PATHS-001) —
+  append EXACTLY there, never a relative `output/…` copy. Append your entries
   there; bracket the attempt with the same `APPLY START:` / `APPLY END:` markers as single-query
   mode. In the DB `notes`, include `source=manual (single-URL)`. Wrap up by appending a short
   summary block ending with a line containing exactly `SINGLE URL COMPLETE`, then end with a
@@ -170,11 +204,13 @@ home IP — an honest browser. Don't undermine it, and keep behavior human-paced
   form was**. Never use a fixed/linear cadence on LinkedIn; let a gap run long now and then.
   Scroll/read like a human between steps on LinkedIn.
 - **Daily cap.** Before the run and again before EACH apply, count applies in the last 24h:
-  `SELECT COUNT(*) FROM applications WHERE status='applied' AND applied_at >= datetime('now','-24 hours');`
-  (in prepare mode, count `status='prepared'` by `status_updated_at` instead). If the count is
+  `SELECT COUNT(*) FROM applications WHERE (status='applied' AND applied_at >= datetime('now','-24 hours')) OR (status='pending' AND status_updated_at >= datetime('now','-24 hours'));`
+  (a `pending` row is a live submit already in flight — it counts; in prepare mode, count
+  `status='prepared'` by `status_updated_at` instead). If the count is
   ≥ `DAILY_APPLY_CAP`, STOP for the day — do not apply more.
-- **Active hours only.** Check the clock (`date`). If local time is outside `RUN_WINDOW_LOCAL`,
-  do not apply this run. No nights, no 24/7.
+- **No run window.** A round runs when it is launched — at the user's scheduled time or as a test.
+  Never stop because of the time of day; ignore a legacy `RUN_WINDOW_LOCAL` line if a config still
+  has one.
 - **Re-snapshot after every page change.** Element refs go stale the instant the page changes
   (after a click, Next, dialog open, submit). Take a fresh `playwright` snapshot before each
   action; never act on refs from a previous page state. To know a page is *ready*, wait for the
@@ -189,28 +225,43 @@ and report to the user. Do **not** run the routine again until the user confirms
 - "unusual activity" / a temporary action block / "you're doing that too much";
 - an identity-verification request;
 - a forced re-login, or the session dropping to logged-out mid-run;
-- "You've reached today's Easy Apply limit" → stop for the day (don't push other actions).
+- "You've reached today's Easy Apply limit" → stop for the day (don't push other actions);
+- the playwright browser tools are missing, or a browser tool call fails twice in a row for a non-page
+  reason → append `RED FLAG: BROWSER_TOOL <what failed, one line>` to the run log and end the run at once
+  (Preflight, step 1 — never a script workaround).
 
 ---
 
 ## Tools
-- **playwright** MCP — browser: navigate, snapshot (read the page via the accessibility tree),
-  click, type, select, upload file. The profile is already logged in — do NOT log in, change
-  credentials, or touch account settings.
-- **sqlite** MCP — `applications.db`: read before applying (dedup), and upsert ONLY successful
-  applications (`applied`/`prepared`). Gated/skipped/failed jobs never touch the DB.
-- **inbox_reader** (Bash, read-only) — Gmail lookup for email-verification links AND one-time codes
-  on external-ATS sign-ups: `inbox_reader/.venv/bin/python inbox_reader/find_verification.py --sender-domain <ats-domain> --since <epoch>`
-  (add ` --want code` when the page asks you to TYPE a code instead of click a link) returns JSON
-  with the verify link/code or `not_found`. YOU open the returned link / type the returned code in
-  the browser; the reader only reads mail, never clicks or types. Read-only Gmail scope; see step
-  4's email-verification rule.
+- **playwright** MCP — the ONLY way to touch the browser: the browser tools (`mcp__playwright__browser_*`)
+  navigate, snapshot (read the page via the accessibility tree), click, type, fill_form, select, upload
+  file, evaluate, tabs. Never a script over CDP/curl/AppleScript, never a playwright library, never
+  `launch_chrome.sh` — the wrapper already launched Chrome and self-tested these tools before you started
+  (Preflight, step 1). The profile is already logged in — do NOT log in, change credentials, or touch
+  account settings.
+- **sqlite** MCP — `applications.db`: READS only — the per-card dedup SELECT (step 4.2), the
+  suppression-list queries (step 2) and the daily-cap count. **The only way to write an application is
+  `record.py`; never write the `applications` table with SQL** — no `INSERT`, no `UPDATE`, no `DELETE`, no
+  `sqlite3`-CLI write, no own python (the rails guard denies every other worker write; DBTOOL-001).
+  Gated/skipped/failed jobs never touch the DB. Never write the DB from python or any other program (step 4.8).
+- **record.py** (Bash) — the ONE writer of `applications.db`: `python3 record.py pending | applied | prepared …`
+  (steps 4.7–4.8). One command = one row, one transaction, ONE plain line; named arguments only (the full JD
+  travels via `--jd-file`). It runs the duplicate/suppression checks itself and refuses (exit 3, message
+  printed) rather than write a row the rules forbid; `pending` and `prepared` also refuse (exit 3,
+  `LIMIT REACHED`) once the daily cap or this round's limit is used up (step 4.7). Reads never go through it — SQL reads stay on the sqlite
+  MCP tool.
+- **inbox_reader** (Bash, read-only) — the wrapper's Gmail reader for the mail steps. YOU have no
+  sanctioned use for it in this routine: external-ATS accounts are never created (ACCOUNT-001,
+  step 4), so there is no sign-up email verification to phone the inbox for — never call
+  `inbox_reader/find_verification.py` from a worker run.
 - **writer** (Bash) — grounded ghostwriter for custom free-text questions and cover letters that
   `profile.yaml` can't answer. It writes ONLY from `qa_bank.md` ({{user_first_name}}'s fact/story bank) + the JD
   you pass it — it can never invent; if the bank lacks the material it returns `skip`. Call:
   `writer/write.sh --type question --question "<the form's question>" --jd-file <file with the
   FULL JD text> --company "<company>" --title "<job title>"` — or `--type cover_letter` (no
-  `--question`), adding `--out-file output/cover_letters/<Company>_<job_id>.txt` — use the
+  `--question`), adding `--out-file ${JOBAPPLY_DATA:-$PWD}/output/cover_letters/<Company>_<job_id>.txt`
+  (an ABSOLUTE path, PATHS-001: `$JOBAPPLY_DATA` is the data root the wrapper exports; when it is
+  unset your working directory IS the data root, so `$PWD`) — use the
   `.pdf` extension instead when the form wants a PDF upload (the writer renders a one-page
   letter PDF itself, house-style letterhead, ATS-parseable). Optional:
   `--max-words N` (fit a form's limit), `--lang en|de` (override the match-the-JD-language
@@ -228,26 +279,47 @@ and report to the user. Do **not** run the routine again until the user confirms
 
 ## Per-run procedure
 1. **Preflight.** **Read `{{run_config_path}}` fresh from disk first** (the authoritative MODE / caps /
-   pacing / run window for this run — never trust a copy already in context), then read `profile.yaml`.
-   - **Run window:** check `date`; if local time is outside `RUN_WINDOW_LOCAL`, STOP (log "outside run window").
-   - **Daily cap:** run the 24h count (see **Safety & pacing**). If ≥ `DAILY_APPLY_CAP`, STOP (log "daily cap reached").
-   - **Browser up (CDP) — self-launch, then attach.** Check the endpoint first:
-     `curl -sf http://127.0.0.1:${JOBAPPLY_CDP_PORT:-9222}/json/version`. If it is NOT reachable, **launch Chrome yourself**
-     by running `./launch_chrome.sh` (Bash) and wait for the endpoint to come up (the script reuses the Chrome already on the configured port —
-     or, when that port is taken by another program, on the next free one — else `open`s the profile and waits ~20s). This is safe and is the whole point of
-     automation: `launch_chrome.sh` uses `open`/LaunchServices, so Chrome gets Keychain access and
-     stays logged in. The ONE hard rule: never let **Playwright** spawn Chrome (a Playwright-spawned
-     Chrome can't reach the Keychain, lands logged-out, and has DELETED the `li_at` cookie before) — so
-     if the endpoint never comes up after the launch, STOP and report; do NOT fall back to a Playwright
-     spawn.
-   - **Logged-out:** if the CDP endpoint is reachable but the page sits on `/login` (or `li_at` is
-     missing), the session has lapsed: STOP and report — do NOT try to log in (no credentials are
-     stored). The user re-seeds by running `launch_chrome.sh` and signing in once in that window (it
-     launches with the debug port via LaunchServices, so the fresh `li_at` is Keychain-encrypted,
-     persisted to disk, and CDP-reachable); the `li_at` cookie then persists ~1 year.
+   pacing for this run — never trust a copy already in context), then read `profile.yaml`.
+   - **Daily cap:** run the 24h count (see **Safety & pacing**). If ≥ `DAILY_APPLY_CAP`, STOP for the day:
+     append a line starting with exactly `PREFLIGHT STOP: daily cap reached (<used>/<cap>)` to the run log
+     (the shared run log the launch prompt names), then end the run. That marker — never a bare stop line — is
+     what tells the wrapper this invocation ended DELIBERATELY, so the query is NOT relaunched as a cut-off
+     continuation (a missing `COMPLETE` marker alone would read as cut-off and burn two more invocations that
+     re-read the same cap and stop again).
+   - **Browser up — already launched and self-tested by the wrapper.** You never manage the browser
+     yourself: the wrapper launched Chrome (`launch_chrome.sh`, the dedicated `Google/Chrome-Agent` profile,
+     already logged into LinkedIn) and ran the browser tool self-test BEFORE you started. Attach to that
+     Chrome ONLY through the playwright browser tools (`mcp__playwright__browser_*` — snapshot, navigate,
+     click, type, select_option, fill_form, file_upload, evaluate, tabs, ...). NEVER curl the DevTools port, NEVER run
+     `launch_chrome.sh`, and NEVER write or run a script that drives Chrome — no CDP/webSocket calls, no
+     AppleScript, no puppeteer, no playwright *libraries* (`require('playwright')`, `python -m playwright`,
+     ...). The ONE hard rule that made this automation safe is unchanged: never let **Playwright spawn**
+     Chrome (a Playwright-spawned Chrome can't reach the Keychain, lands logged-out, and has DELETED the
+     `li_at` cookie before) — the MCP server only ATTACHES over CDP to the real, Keychain-encrypted Chrome.
+   - **Broken browser tool — RED FLAG, no workaround.** If the playwright browser tools are missing, or a
+     browser tool call fails twice in a row for a NON-PAGE reason (tool/server/MCP error, not a page or DOM
+     quirk), append a line starting with exactly `RED FLAG: BROWSER_TOOL <what failed, one line>` to the run
+     log and END the run at once. No workaround, no script fallback, no third retry — the wrapper stops the
+     whole round on that marker, and only a human can fix the tool.
+   - **Act through the action tools ONLY; `browser_evaluate` is for READING (BROWSER-002, 2026-12-12).**
+     Every click, keystroke, dropdown/radio selection, form fill and submit goes ONLY through
+     `browser_click` / `browser_type` / `browser_select_option` / `browser_fill_form` (navigation via
+     `browser_navigate`, uploads via `browser_file_upload`) — NEVER a scripted action: no JavaScript
+     click (`el.click()` / `dispatchEvent`), no radio pick, no value set, no form submitted through
+     `browser_evaluate` / `browser_run_code_unsafe`. `browser_evaluate` is for READING the page only
+     (the JD read in step 4.3 is the sanctioned use). A timed-out click is a PAGE problem, not a tool
+     failure: front the tab, fresh snapshot, ONE retry (the click-timeout rule in step 4.3) — two
+     timeouts in a row are `RED FLAG: BROWSER_CLICK`, never an evaluate-dispatched click.
+   - **Logged-out:** if the browser opens on `/login` (or `li_at` is missing), the session has lapsed: STOP
+     and report — do NOT try to log in (no credentials are stored). The user re-seeds by running
+     `launch_chrome.sh` themselves and signing in once in that window (it launches with the debug port via
+     LaunchServices, so the fresh `li_at` is Keychain-encrypted, persisted to disk, and CDP-reachable); the
+     `li_at` cookie then persists ~1 year.
 2. **Load dedup set — advisory preview only.** `SELECT job_id, status FROM applications;` The DB holds
-   **successful applications ONLY** (`applied` / `prepared`) — every row here is already done, so skip
-   it. There are no gated/skipped/seen rows in the DB (those live only in the run log). A job that is
+   **successful applications** (`applied` / `prepared`) plus a **transient `pending` row** while a
+   live-mode submit is in flight (steps 4.7–4.8) — every row here is already done or already
+   started, so skip it; a `pending` job is one whose submit was in flight when a worker stopped.
+   There are no gated/skipped/seen rows in the DB (those live only in the run log). A job that is
    NOT in the DB is fair game and gets re-evaluated this run, even if a past run gated or skipped it.
    This list is for orientation — it is NOT the dedup check. The authoritative check is the fresh
    per-card query in step 4.2: never decide "not a duplicate" from this list or from memory (on
@@ -310,7 +382,23 @@ and report to the user. Do **not** run the routine again until the user confirms
    company check binds against this list too.
 3. **Search — run the `search_queries` rotation with LinkedIn's REAL filters, one query at a time, IN ORDER.**
    The queries live in `profile.yaml.job_search.search_queries` (an ordered list; each entry is
-   `{query, location, filters, resume}`). Start with the FIRST.
+   `{query, location, filters, resume}`). Start with the FIRST. An entry may also carry three
+   optional flags: `enabled` (default true — `false` means the scheduled wrapper never launches
+   that search; numbers are stable list positions, so a disabled entry KEEPS its number and
+   later queries keep theirs), `max_pages` (default unlimited — the launch prompt then caps
+   that query at so many result pages: log `QUERY #N PAGE CAP` and wrap up as exhausted, the
+   normal `QUERY #N COMPLETE` still required), and `lang` (default en — the language gate
+   below). In the scheduled round the wrapper has already filtered the rotation — ONLY
+   switched-on queries reach a launch prompt, and you never run a query number you were not
+   given.
+   **Language gate on queries (`job_search.posting_languages`, LANG-001).** When `posting_languages`
+   is set (a non-empty list of ISO codes, read in step 1), a query whose `lang:` key is not on
+   the list is skipped WHOLE at selection — the scheduled wrapper never launches it (an entry
+   without `lang:` counts as `en`). If you are ever launched over the whole rotation instead of
+   one named query, apply the same rule yourself: check each query's `lang:` before running it,
+   log `query skipped: lang <x> not in posting_languages` and move to the next query. When
+   `posting_languages` is unset or empty, NO query is skipped for its language and the step-4.3
+   language gate is off entirely (no filter).
    **CV selection — title overrides query.** Decide the CV per job in two steps: **(1) Title
    override** — if the job TITLE contains a `profile.yaml.job_search.cv_by_title` keyword
    (case-insensitive substring; e.g. "solutions engineer" → AI Solutions Engineer CV;
@@ -320,7 +408,22 @@ and report to the user. Do **not** run the routine again until the user confirms
    CV no matter which query surfaced the job. **(2) Otherwise the active query sets the CV** —
    upload the current `search_queries` entry's `resume` exactly as listed in `profile.yaml`
    (each entry's `resume` in profile.yaml is authoritative — do not enumerate). Re-decide for EVERY job, and log which CV you
-   uploaded and why (title-override vs query-default) in the run log. Run the current entry by navigating ONCE to its filtered search URL:
+   uploaded and why (title-override vs query-default) in the run log.
+   **Always UPLOAD — never keep a saved resume by name-guess (LIVE-002, 2026-12-13).** On every
+   resume/CV step of every application (Easy Apply AND external ATS) actually upload the routed file
+   with the upload tool (`browser_file_upload`) from `<data root>/output/uploads/<exact file name>` — an
+   ABSOLUTE path: the launch prompt names that folder, and the wrapper copied every CV the profile names
+   into it (CVUPLOAD-001); the file name is the last part of the routed `resume` path (`data/<name>.pdf`
+   → `<data root>/output/uploads/<name>.pdf`). On `File access denied` the file must come from
+   `output/uploads` (the CV) or `output/cover_letters` (a letter) — never copy, move or link files
+   around to get past it; if the CV is not in `output/uploads`, skip this job and log
+   `skipped_no_cv: <file name>` plus an `ISSUE:` line. A resume the site already has saved or
+   pre-selected may be kept ONLY when its file
+   name is EXACTLY the routed file's name — any other name is a different (usually older) CV: upload
+   over it. Never reason from profile comments, CV variants, or similar-looking names — only the exact
+   on-screen file name vs the routed file's name decides. `cv_file` (step 4.8) records the file name
+   ACTUALLY sent, never the one you meant to send.
+   Run the current entry by navigating ONCE to its filtered search URL:
    `https://www.linkedin.com/jobs/search/?keywords=<query, URL-encoded>&location=<location, URL-encoded>`
    plus the params its `filters` names — "past 24 hours" → `&f_TPR=r86400`; "past week" →
    `&f_TPR=r604800`; "remote" → `&f_WT=2` (an entry whose `filters` omits "remote" — the
@@ -334,7 +437,7 @@ and report to the user. Do **not** run the routine again until the user confirms
    pages and hiding fresh postings). Process cards newest-first.
    **Queue the queries, don't mix them:** move to the NEXT query in the list ONLY after the current
    one is fully exhausted — every result page evaluated, no good candidates left — and only if no
-   step-4 stop condition (caps / run window) has hit. Never start a later query prematurely. On a
+   step-4 stop condition (caps) has hit. Never start a later query prematurely. On a
    later query the per-card dedup (step 4.2) still applies, and a card you already gated/skipped
    THIS run may be skipped on sight (the searches overlap).
    **Two-stage funnel — fresh catch, then backfill.** Queries #1-8 are the fresh **past-24h catch**
@@ -354,8 +457,8 @@ and report to the user. Do **not** run the routine again until the user confirms
    all bind unchanged: #9 can only fill leftover slots with slightly older remote roles, never
    balloon the run. On thin days when #1-8 yield nothing, #9 is what keeps the pipeline moving.
 4. **For each result card (newest first) — the run ends ONLY when you hit `MAX_APPLIES_PER_RUN`
-   this run, reach `DAILY_APPLY_CAP` in 24h (re-check the count before every apply), the run window
-   closes, or there are genuinely no more result pages on the LAST query in `search_queries`. When
+   this run, reach `DAILY_APPLY_CAP` in 24h (re-check the count before every apply), or there are
+   genuinely no more result pages on the LAST query in `search_queries`. When
    a page is exhausted and no stop condition is met, go to the NEXT results page; when a whole
    query is exhausted, run the NEXT query (step 3) — never wind down with apply slots open and
    pages or queries unevaluated:**
@@ -365,7 +468,7 @@ and report to the user. Do **not** run the routine again until the user confirms
    1. Extract `job_id` (from the job URL), title, company, location, posted text.
    2. **Dedup — query, don't recall.** The moment you have the `job_id`, run a fresh one-row query:
       `SELECT status FROM applications WHERE job_id='<job_id>';`
-      If it returns a row (`applied`/`prepared`) → skip silently. This per-card query is MANDATORY
+      If it returns a row (`applied`/`prepared`/`pending`) → skip silently. This per-card query is MANDATORY
       before opening or applying — never substitute your memory of the step-2 list (deep in a long
       run that memory fails; the query is cheap and instant).
       **Reapply-cooldown company check.** After the job_id dedup passes, compare the card's
@@ -463,10 +566,45 @@ and report to the user. Do **not** run the routine again until the user confirms
         If it returns `JD_NOT_FOUND` after one reload AND the job has an external Apply link, follow
         that link and run this same description gate on the ATS page's own job text (proven
         2026-07-20). Only a job that is Easy-Apply-only AND unreadable both ways → skip-and-log
-        (`skipped: JD unreadable`) — a PER-JOB skip, never a run halt. Related flakiness of the same
-        SDUI stack: if a normal click times out with "waiting for element to be visible, enabled and
-        stable" on an element a screenshot shows plainly present, dispatch the click via
-        `browser_evaluate` instead of retrying the normal click in a loop.
+        (`skipped: JD unreadable`) — a PER-JOB skip, never a run halt.
+      - **Click timeout — front the tab, fresh snapshot, ONE retry; never script the click (BROWSER-002,
+        2026-12-12).** If a `browser_click` times out with "waiting for element to be visible, enabled
+        and stable", the page the tool drives is almost certainly HIDDEN — a background tab, or another
+        window of this same Chrome lying over it: Chrome sends no animation frames to a hidden page, so
+        Playwright's "stable" check never passes (TL-016). NEVER dispatch the click via
+        `browser_evaluate` or any script — an act-through-evaluate is banned (Preflight, step 1).
+        Instead, ONCE:
+        1. bring the tab to front — `browser_tabs` action `list` to find the current tab's index, then
+           action `select` on THAT index (selecting the current tab raises it even if it already was
+           the tool's tab);
+        2. take a fresh `browser_snapshot` — refs changed while the page was hidden;
+        3. retry the click ONCE with the NEW ref.
+        These three steps apply to ANY click that times out — Easy Apply, form navigation, the final
+        Submit. If the second `browser_click` for the same purpose times out too, append a line
+        starting with exactly `RED FLAG: BROWSER_CLICK` (then the element and the page URL) to the
+        shared run log and END the run at once — do NOT continue with other jobs and do NOT fall back
+        to page JavaScript. The wrapper stops the whole round on that marker.
+      - **Language gate (`job_search.posting_languages`, LANG-001) — the helper RUNS, you never
+        judge the language yourself.** When `posting_languages` is set (a non-empty list of ISO
+        codes, read in step 1; also exported to you as `JOBAPPLY_POSTING_LANGUAGES`), write the
+        JD text you just captured to a temp file (same convention as the writer's `--jd-file`,
+        e.g. under `/tmp/`) and run — for EVERY job, BEFORE any `APPLY START` —
+        `python3 job_language.py --jd-file <temp file> --allowed <codes> --job-id <job_id>`
+        (codes = the setting, comma-separated; foreground Bash). This step is MANDATORY. Never judge the language yourself instead of running it; the guard refuses APPLY START without its stamp (`<data root>/output/lang_checks/<job_id>.json`, written by `--job-id`). It
+        prints ONE JSON line; its `verdict` decides:
+        `skip` → the post's language or a REQUIRED job language is not on the user's list →
+        skip-and-log `skipped_language: <reason from the JSON>` and go to the next card (the DB is
+        never touched for skips). `pass` → continue with the real gate below. `unclear` → the
+        helper could not decide (short text, low confidence, conflicting signals): decide YOURSELF
+        from the description by the SAME rule — apply only if the post is written in a listed
+        language AND every language the job REQUIRES is listed (a language that is only "a plus" /
+        "nice to have" / "von Vorteil" / "wünschenswert" / "deseable" / "valorable" never counts
+        as required) — then STAMP your decision by re-running the SAME command plus
+        `--decide pass|skip --why "<one line>"` (this rewrites the stamp with your
+        `verdict_worker` + `why`; the helper's original `verdict` is kept) and log
+        `language_unclear: <apply|skip> — <why>`. When `posting_languages`
+        is unset or empty, the helper is NOT run and there is no language filter (the languages
+        {{user_first_name}} speaks are a separate gate — item 4 below).
       - **The real gate — decide on the DESCRIPTION (be permissive).** After reading, APPLY if:
         1. it's a **hands-on role building / integrating / deploying AI- or LLM-powered software,
            products, or features** as an individual contributor — "an AI building role, no matter the
@@ -504,35 +642,16 @@ and report to the user. Do **not** run the routine again until the user confirms
       - **No Easy Apply (the "Apply" button opens the company site / an external ATS)** → follow
         the instructions on the external page and complete the application THERE, under the same
         contract (answer bank only, pacing, the `prepare`/`live` submit gate). External guardrails:
-        - **Creating a NEW account to apply is ALLOWED** (changed 2026-06-11). If the external ATS
-          requires sign-up to continue, register using `account_credentials` from `profile.yaml`
-          (name = `identity.full_name`, email = `identity.email_external` — used on external ATS forms and account sign-ups; password = `account_credentials.password`;
-          if a site demands a username distinct from the email, use `account_credentials.username`),
-          then continue the application normally. Two hard limits:
-            · **No password configured** — if `account_credentials.password` is empty/missing, do NOT
-              invent one: abandon, note `skipped_external: account/login required`, continue.
-            · **Email verification — phone the inbox reader (F-2), don't hard-skip.** If the site
-              requires an email-verification step at the `identity.email_external` address before you can submit, look
-              at WHAT the page asks for, then call the read-only reader ONCE (it polls the inbox up
-              to ~90s, so make ONE call and wait):
-                – page says **click the link** we emailed you →
-                  `inbox_reader/.venv/bin/python inbox_reader/find_verification.py --sender-domain <ATS registrable domain, e.g. join.com / pwc.de> --since $(( $(date +%s) - 300 ))`
-                – page says **enter the code** we emailed you (a numeric OTP field) → same command
-                  **+ ` --want code`**.
-              Always pass the SITE's registrable domain — the reader handles campaign-subdomain
-              senders (e.g. PwC mails from jobalerts-de.pwc.com) by itself. Then read its JSON:
-                – `"status":"found"` with `"confidence":"high"` → for a **link**: navigate the
-                  browser to `link` (YOU open it, in this same paced session; the reader only reads
-                  mail, never clicks). For a **code**: TYPE the returned `code` into the page's
-                  verification field and confirm it. Either way, let the verification land and
-                  continue the application to the review/submit gate.
-                – anything else (`"confidence":"low"` / `"not_found"` / `"error"`) → abandon THIS
-                  application, note `skipped_external: email confirmation required` (append the JSON
-                  `status`/`confidence` so we can spot near-misses), continue. Exactly today's behavior.
-              If the account is created and you reach the form WITHOUT any verification, just apply.
-          Only ever create a FRESH account; never log into a pre-existing one or change its settings.
-          Note each account you create in the run log (`created_account: <site>`). A sign-up CAPTCHA
-          follows the external-CAPTCHA rule below (skip this app, continue). Do NOT write the DB on skip.
+        - **NEVER create an account — ACCOUNT-001 (2026-12-13).** Never create an account, never
+          sign up, never register on any site, and NEVER click any "Continue with" / "Sign in
+          with" / "Apply with" Google, LinkedIn, Apple, Microsoft or Facebook button — not on
+          LinkedIn, not on an external ATS, not anywhere. (The rails guard also blocks those
+          clicks mechanically; when the guard blocks one, follow this same skip.) If the ONLY way
+          to apply needs an account or such a sign-in → skip the job: log
+          `skipped_account_required: <host>` (the site's host), close the tab, continue with the
+          next job. Filling an external ATS form with just the form's own fields (email =
+          `identity.email_external` per Field rules) is NOT account creation — that stays normal
+          application work. Do NOT write the DB on a skip.
         - A REQUIRED field with no answer in `profile.yaml` → follow step 4.6: free-text
           questions and cover letters go to the **writer** tool first; everything else (or a
           writer `skip`) → abandon and log `skipped_no_answer` (never invent).
@@ -541,24 +660,29 @@ and report to the user. Do **not** run the routine again until the user confirms
           (`skipped_external: captcha/verification`), and continue to the next job. (LinkedIn red
           flags still halt the whole run — see **Safety & pacing**.)
         - Upload the CV chosen by the **CV-selection rule** (step 3): title override via
-          `cv_by_title` if the job title matches, otherwise the active query's `resume`. Then fill
-          from the answer bank, and pace every action.
+          `cv_by_title` if the job title matches, otherwise the active query's `resume` —
+          UPLOADED with the upload tool (`browser_file_upload`, from the absolute path
+          `<data root>/output/uploads/<exact file name>`), even when the form
+          already shows a saved/pre-selected resume; keep that one ONLY when its file name is EXACTLY
+          the routed file's name (LIVE-002). Then fill from the answer bank, and pace every action.
    5. Walk the application form pages — the Easy Apply dialog **or** the external ATS form
       (Next → Review). **Re-snapshot after every page change**, then fill EVERY field from the
       answer bank (see **Field rules**). Custom
       dropdowns/typeaheads are ARIA comboboxes, not native `<select>` — click to open, wait for the
       options to render, then pick by visible text. Treat **work-authorization / visa / relocation /
       compensation** as high-stakes: fill exactly from the answer bank, and if unsure, skip-and-log
-      rather than guess. If a resume/CV is requested, upload the CV from the **CV-selection rule**
-      (step 3): first the title override (`cv_by_title`) when the job title matches, otherwise the
+      rather than guess. If a resume/CV is requested, UPLOAD the CV from the **CV-selection rule**
+      (step 3) with the upload tool, from `<data root>/output/uploads/<exact file name>` — even when
+      the site already shows a saved/pre-selected resume, keep it ONLY when its file name is EXACTLY the routed file's name, otherwise upload over it
+      (LIVE-002): first the title override (`cv_by_title`) when the job title matches, otherwise the
       active query's `resume`.
    6. **Missing answer — phone the writer before you skip.** If a REQUIRED field has no answer in
       `profile.yaml`, do NOT guess — but do not skip immediately either:
       - **Free-text question or cover-letter field** (motivation text, "describe/tell us...",
         "why us?", Anschreiben — as a text box or a document upload) → call the **writer** tool
         ONCE (see Tools). On `answered`: paste the `answer` VERBATIM (for a cover-letter UPLOAD
-        field, save via `--out-file` and upload that file — name it `.pdf` when the form requires
-        or prefers PDF, `.txt` otherwise; the writer renders the PDF itself) and record the Q&A
+        field, save via `--out-file` (under `output/cover_letters/`, which the upload tool may read) and
+        upload that file — name it `.pdf` when the form requires or prefers PDF, `.txt` otherwise; the writer renders the PDF itself) and record the Q&A
         in `extra_questions` tagged `[writer]`.
         **Cover letters additionally obey `WRITING_MODE`** (read fresh from run_config.txt):
         `review` → still generate + save via `--out-file`, but do NOT use it: abandon this
@@ -573,51 +697,92 @@ and report to the user. Do **not** run the routine again until the user confirms
         job.
       - **Never** route salary/compensation or nationality/citizenship fields through the writer
         — `profile.yaml` rules only (see Field rules).
-   7. **Submit:** at the review screen (Easy Apply or external form) — if `MODE=live`, click the
-      final Submit and confirm success; if `MODE=prepare`, STOP at the final Submit (a human sends
-      it) — do not click it.
-   8. **Record — successes only (the DB stores ONLY `applied`/`prepared`):**
-      Write with a plain `INSERT` — NEVER `INSERT OR REPLACE` / upsert (`job_id` is the PRIMARY KEY,
-      so a duplicate INSERT fails loudly — that is intended). If the INSERT fails because the row
-      already exists, that is a dedup failure (you just double-applied): do NOT overwrite the
-      existing row — it is the record of the FIRST application and must be preserved. Log
-      `dedup_violation: <job_id>` in the run log and move on.
-      - submitted & confirmed (live) → `INSERT` with `status=applied`, `applied_at=now`
-      - reached review (prepare) → `INSERT` with `status=prepared`, `notes='prepared, submit-ready (awaiting human submit)'`
-      - failed mid-way (`submit_failed`) → do **NOT** write the DB; record what happened in the
-        **run log** (kept out of the DB so a later run can retry the job).
-      For each row you DO write, set `status_updated_at=now`, `first_seen=now`,
-      **`outcome='no_response'` and `outcome_at=now`** (F-4 outcome tracking: a new application starts
-      un-responded; `outcome` is a DERIVED rollup that only later moves as reply mail arrives — set this
-      baseline at insert, never hand-advance it), and — for every
-      timestamp column — use UTC in EXACTLY the format `YYYY-MM-DD HH:MM:SS` (space separator,
-      never `T`, never a `Z` suffix; it must string-compare correctly against SQLite's
-      `datetime('now')` in the daily-cap query), and
-      fill url/title/company/location/posted_at. Also capture, for review later:
-      - **`job_description`** → the full JD text you read at the relevance gate (paste the whole
-        posting, not a summary) — our permanent record of what the role asked for. (`url` still holds
+   7. **Submit:** at the review screen (Easy Apply or external form), re-read `MODE` fresh from
+      `{{run_config_path}}` right before you act.
+      - **`MODE=live` — pending row FIRST, then the click (the two-phase write).** BEFORE clicking
+        the final Submit, record the pending row:
+        `python3 record.py pending --job-id '<job_id>' --url '<url>' --title '<title>' --company '<company>' --location '<location>' --posted-at '<posted text>' --relevance-reason '<one line>' --cv-file '<CV file actually sent>' --apply-email '<email used>' --ats-host '<ATS host, or omit for Easy Apply>' --extra-questions '<captured Q&A, or omit>' --jd-file <the JD temp file you captured at the gate>`
+        record.py fills every other column itself: `status='pending'`, `notes='pending submit'`,
+        `first_seen`/`status_updated_at` = now (UTC), `applied_at`/`outcome`/`outcome_at` NULL, and the
+        `worker`/`model` stamp from the environment. ONE plain line `recorded pending: <job_id> <company> —
+        <title>` means the row is written. A deny (exit 3, the check message printed — the row already exists
+        as `applied` / `prepared` / `pending`, or a suppression rule hit) is a dedup violation: log
+        `dedup_violation: <job_id>`, do NOT click Submit, and abandon this application. **A
+        `LIMIT REACHED` (or `LIMIT CHECK FAILED`) line is a different refusal — it is NOT "skip this
+        job and continue".** The tool counted the applications and you may not send one more: do NOT
+        click Submit, close the form without sending, do not count this job as an application, write
+        `APPLY END: job_id=<job_id> | abandoned: limit reached`, then end as the message says (wrap-up
+        with `QUERY #N COMPLETE`, or `SINGLE URL COMPLETE` in single-URL mode) and start no further
+        application. The same line can come from `record.py prepared` in prepare mode — same handling.
+        Otherwise click the final Submit, confirm success, then finalise the row per step 4.8 — in the
+        same turn, never later.
+      - **`MODE=prepare`:** unchanged — no pending phase. STOP at the final Submit (a human sends
+        it) — do not click it — and go straight to the `record.py prepared` row in step 4.8.
+   8. **Record — successes only (the DB stores `applied`/`prepared`, plus the transient `pending`
+      row of a live submit):**
+      **Hard DB-write rules (every write, every mode).** The only way to write an application is
+      **`record.py`**; never write the `applications` table with SQL — no hand `INSERT` or `UPDATE`
+      through the sqlite MCP tool or the `sqlite3` CLI, no `python3` heredoc, no own script (TL-059: a
+      python heredoc wrote an applications row straight past the guard, which never saw it). `record.py`
+      runs the suppression rules itself (duplicate, reapply cooldown, active pipeline, blocklist, ghost,
+      duplicate posting — the same checks steps 2/4.2 teach), writes ONE row in ONE transaction, and
+      prints ONE plain line; on a deny it prints the message and exits 3 without writing. Reads are NOT
+      affected: the dedup SELECT (step 4.2), the suppression queries (step 2) and the daily-cap count
+      still run as SQL through the sqlite MCP tool / `sqlite3` CLI. `record.py` never overwrites: an
+      existing row is the record of the FIRST application and must be preserved — a deny/duplicate
+      (exit 3, other than `LIMIT REACHED` — step 4.7) means log `dedup_violation: <job_id>` in the run log and move on. And the worker NEVER
+      deletes: on a submit that fails AFTER the `record.py pending` row you cannot remove the row
+      yourself — log `APPLY END: job_id=<job_id> | submit_failed` (or `| abandoned: <reason>`) to
+      the run log (kept out of a successful DB state so a later run can retry the job) and leave
+      the row; `reconcile_pending.py`, run by the wrapper after the round, removes it for you.
+      - **live, submitted and confirmed** → finalise the step-4.7 pending row:
+        `python3 record.py applied --job-id '<job_id>' --notes '<final notes>'`
+        (`<final notes>` is any notable detail worth recording, or omit `--notes` — record.py then
+        writes exactly `clean submission`). This is the ONE finalise write: `status='applied'`,
+        `applied_at=now` — when the submit was CONFIRMED, not when the pending row was first written —
+        plus the F-4 baseline (`outcome='no_response'`, `outcome_at=now`), matched strictly against
+        `job_id AND status='pending'`. If it prints `no pending row …` and exits 4, re-run the per-card
+        dedup SELECT: an `applied` row means a prior finalise already landed (you are done); no row at
+        all means the pending write never happened — log `ISSUE: pending row missing for <job_id>` and
+        write nothing.
+      - **prepare, reached review** → `python3 record.py prepared …` with the SAME arguments as
+        `pending` above: it writes `status='prepared'`,
+        `notes='prepared, submit-ready (awaiting human submit)'`, and the F-4 baseline
+        (`outcome='no_response'`, `outcome_at=now`) at insert time, `applied_at` NULL.
+      - **failed mid-way (`submit_failed`)** → apart from the step-4.7 pending row (which the
+        wrapper settles), write nothing new; record what happened in the **run log**.
+      record.py stamps every timestamp itself (`first_seen`/`status_updated_at` = now, UTC in EXACTLY
+      the format `YYYY-MM-DD HH:MM:SS` — space separator, never `T`, never a `Z` suffix; it must
+      string-compare correctly against SQLite's `datetime('now')` in the daily-cap query). It stamps
+      `relevance='pass'` — only gate-passing jobs ever reach a write (a FAIL/SKIP never touches the
+      DB, see step 4.3). You pass the rest as named arguments:
+      - **`--jd-file` → `job_description`** → the full JD text you read at the relevance gate
+        (the whole posting, not a summary) — our permanent record of what the role asked for. Write
+        it to the temp file ONCE (you already do for the language gate / the writer) and pass that
+        path; never paste the JD onto the command line. (`--url` still holds
         the posting/application link, but text survives the link expiring.)
-      - **`extra_questions`** → every employer screening question the form asked beyond the standard
-        email/phone/resume, each with the answer you gave from the bank — e.g.
+      - **`--extra-questions` → `extra_questions`** → every employer screening question the form asked
+        beyond the standard email/phone/resume, each with the answer you gave from the bank — e.g.
         `Years with Python? -> 3 | Work authorization? -> authorized to work in <country/area>, no sponsorship needed`.
-        If the application submitted cleanly with NO extra questions, write exactly `none asked`.
-      - **`apply_email`** → the exact address you used on THIS application: `identity.email`
+        Omit it when the application submitted cleanly with NO extra questions (record.py then
+        writes exactly `none asked`).
+      - **`--apply-email` → `apply_email`** → the exact address you used on THIS application: `identity.email`
         for Easy Apply / LinkedIn-native, `identity.email_external` for an external ATS — per
-        the Field-rules routing. This is a dedicated column now; still enter the value, not free text.
-      - **`cv_file`** → the CV filename you uploaded (the file named in the active entry's `resume`, e.g. `<Name>_<Role>_CV.pdf`), chosen by the
+        the Field-rules routing. Enter the value, not free text.
+      - **`--cv-file` → `cv_file`** → the CV file name you ACTUALLY sent on this application (the upload-tool file —
+        never a name you merely meant to send, and never one the site had pre-selected; LIVE-002),
+        chosen by the
         CV-selection rule (step 3: title override `cv_by_title`, else the active query's `resume`). A
         dedicated column — keep logging *why* in the run log, but the filename goes here.
-      - **`worker` / `model`** → which AI ran this application, stamped from the environment (never
-        from what you think or say you are): run ONE Bash `echo "$JOBAPPLY_WORKER|$JOBAPPLY_WORKER_MODEL"`
-        and put the two values verbatim into the `worker` and `model` columns. NEVER guess or
-        hardcode them — the launching wrapper exports exactly what is running, so the stamp can
-        never differ from it.
-      - **`ats_host`** → registrable domain (last two labels, or three when the second-level domain
+      - **`worker` / `model`** → stamped by record.py from the environment (`JOBAPPLY_WORKER` /
+        `JOBAPPLY_WORKER_MODEL`, exported by the launching wrapper) — never passed as arguments,
+        never guessed: which AI ran this application can never differ from what actually ran.
+      - **`--ats-host` → `ats_host`** → registrable domain (last two labels, or three when the second-level domain
         is a public suffix like co.uk) of the host the form was submitted on (e.g. `greenhouse.io`);
-        NULL for LinkedIn Easy Apply.
-      - **`relevance`** → always `pass`. Only gate-passing jobs ever reach this INSERT (a FAIL/SKIP
-        never writes the DB — see step 4.3), so every row you write is a pass by construction.
-      - **`relevance_reason`** → ONE line on why the gate passed — the decisive signals from the
+        omit it for LinkedIn Easy Apply (the column stays NULL).
+      - **`relevance`** → always `pass`, stamped by record.py itself. Only gate-passing jobs ever reach
+        a write (a FAIL/SKIP never writes the DB — see step 4.3), so every row is a pass by construction.
+      - **`--relevance-reason` → `relevance_reason`** → ONE line on why the gate passed — the decisive signals from the
         DESCRIPTION that carried it (e.g. "hands-on LLM-integration duties, mid-level, remote OK
         per location gate, no blocker"), not a restatement of the title. Write this for EVERY row —
         Easy Apply and external-ATS applications alike; this column is what lets a later run
@@ -633,7 +798,9 @@ and report to the user. Do **not** run the routine again until the user confirms
       auto-backgrounded.) If a sleep ever IS auto-backgrounded anyway, do NOT wait for it and do
       NOT end your turn — immediately run a fresh foreground sleep (explicit timeout) for the
       remaining seconds and continue the run.
-5. **Summary & mirror.** Write `output/run_<timestamp>.log` capturing the FULL run: counts and
+5. **Summary & mirror.** Write `${JOBAPPLY_DATA:-$PWD}/output/run_<timestamp>.log` — an ABSOLUTE
+   path (PATHS-001: `$JOBAPPLY_DATA` is the data root the wrapper exports; when it is unset your
+   working directory IS the data root, so `$PWD`) — capturing the FULL run: counts and
    job_ids for seen / gated / applied / prepared / skipped / failed. The run log is the home for
    everything that did NOT result in an application (gated + skipped + failed live here, not in the
    DB). Then run `./db_report.sh` from this folder to refresh the human-readable DB mirror at the
@@ -651,7 +818,8 @@ text ONLY after step 5 — even on a red-flag stop, write the run log first, the
 Fill from `profile.yaml` ONLY. Never invent. Specifics:
 - **Email — PATH-DEPENDENT (check the host first, this is a hard routing rule):**
   - **LinkedIn Easy Apply / any `linkedin.com` form** → `identity.email` (the address locked to the LinkedIn account).
-  - **External ATS (any non-`linkedin.com` host)** — the form's email field AND any account sign-up → `identity.email_external` (used on external ATS forms and account sign-ups; readable inbox where verification/replies land).
+  - **External ATS (any non-`linkedin.com` host)** — the form's email field → `identity.email_external` (the
+    readable inbox where replies land; accounts are never created, so there is no sign-up routing — ACCOUNT-001, step 4).
   - Never use a `do_not_use.emails` address. Whichever you use, **record it in the `apply_email` column** (step 4.8).
 - **Phone** → `identity.phone`. NEVER `do_not_use.phones`.
 - **Name / portfolio / GitHub / LinkedIn** → `identity.*`.
@@ -693,25 +861,42 @@ Fill from `profile.yaml` ONLY. Never invent. Specifics:
 - **Don't fix the environment — report it (added 2026-07-30).** You may not modify config or code:
   no edits to `.mcp.json`, `CLAUDE.md`, `run_config.txt`, `profile.yaml`, `schema.sql`, any `*.sh`
   or `*.py`, and no schema changes to `applications.db` (no ALTER/CREATE/DROP — your only DB writes
-  are the step-4.8 INSERTs). Memory files are also off-limits. When something is broken (a tool
+  are the `record.py` commands of steps 4.7/4.8, and even those never touch the schema). Memory files are also off-limits. When something is broken (a tool
   won't connect, a config looks wrong, a dependency fails), write a line starting with exactly
   `ISSUE:` to the shared run log describing what is broken and what you did to work around it
   (fall back, skip, continue) — a human reviews and applies the fix. (On 2026-07-30 a worker
   silently edited `.mcp.json` to fix the sqlite MCP server; the fix was correct but unreviewed
   self-modification is never OK — that's exactly what `ISSUE:` lines are for.)
-- Don't log into pre-existing accounts, change passwords, or touch account settings (creating a NEW account to apply is allowed — see step 4).
+- Don't create an account, sign up, register, or use any "Continue/Sign in/Apply with
+  Google/LinkedIn/Apple/Microsoft/Facebook" button — on ANY site, no exceptions (ACCOUNT-001,
+  step 4: `skipped_account_required: <host>` + close the tab + continue). Don't log into
+  pre-existing accounts, change passwords, or touch account settings either.
 - Don't click the final Submit while `MODE=prepare`; don't exceed `MAX_APPLIES_PER_RUN` or `DAILY_APPLY_CAP`.
 - Don't treat any run as a drill/practice — every application is real. But don't over-filter either: skip only clear non-fits (not an AI-building role, senior, relocation outside the user's base area per `location.must_be_based_in`); when in doubt, lean apply (the goal is market-response data).
-- Creating a NEW account to apply on an external ATS is allowed, using `account_credentials` from `profile.yaml`. Only skip-and-log (`skipped_external`) when no password is configured or the site needs email verification before you can apply (see step 4).
+- Never create an account or use a third-party sign-in to apply — the rails guard blocks those
+  clicks too; when it blocks one, follow the ACCOUNT-001 skip: `skipped_account_required: <host>`,
+  close the tab, continue. And don't judge a job's language by hand instead of running
+  `job_language.py --job-id` — the guard refuses APPLY START without the stamp (step 4.3).
 - Don't run headless or add any stealth/anti-detection flags — the honest real browser is the asset.
+- Don't drive the browser with anything but the playwright browser tools — no `curl` to the DevTools
+  port, no `launch_chrome.sh`, no CDP/webSocket/AppleScript/puppeteer/playwright-library script. The
+  wrapper launched Chrome and self-tested the tool; your job is to USE the tools. If they are missing
+  or a browser tool call fails twice in a row for a non-page reason, append `RED FLAG: BROWSER_TOOL
+  <what failed, one line>` to the run log and end the run at once — never work around a broken tool.
+  And never ACT through `browser_evaluate` — no JS clicks, radio picks, value sets or submits through
+  it: clicks, typing, selections and submits go ONLY through `browser_click` / `browser_type` /
+  `browser_select_option` / `browser_fill_form`; `browser_evaluate` is for READING the page only.
+  A click timeout is not a tool failure — front the tab, fresh snapshot, ONE retry; twice in a row
+  is `RED FLAG: BROWSER_CLICK` (step 4.3), never an evaluate-dispatched click.
 - Don't accept cookie/consent banners — always click Reject (or the most minimal option).
-- Don't apply outside `RUN_WINDOW_LOCAL`. Don't skip the randomized `ACTION_DELAY_SECONDS` on `linkedin.com` tabs, or the `APPLY_GAP_SECONDS` between applications. (Skipping the per-action delay on external ATS tabs is INTENDED — not a violation.)
+- Don't skip the randomized `ACTION_DELAY_SECONDS` on `linkedin.com` tabs, or the `APPLY_GAP_SECONDS` between applications. (Skipping the per-action delay on external ATS tabs is INTENDED — not a violation.)
 - Don't end your turn mid-run — a final message terminates the headless worker run. No "waiting..." sign-offs;
   sleep in the foreground (explicit `timeout: 300000` on any sleep that can top ~100s — the 120s
   default auto-BACKGROUNDS a foreground command, it does not block) and keep working until the
   caps/pages are exhausted AND step 5 is written.
-- Don't write the DB with `INSERT OR REPLACE`/upsert — plain `INSERT` only; never overwrite an
-  existing row (it is the record of the first application).
+- Don't overwrite or "fix" a recorded row — record.py refuses duplicates by design (an existing row is
+  the record of the first application and must be preserved); a deny/duplicate is a
+  `dedup_violation: <job_id>` run-log line, never an upsert.
 - Don't push past a red-flag challenge (CAPTCHA / "unusual activity" / verify) — STOP and report.
 - Don't judge "the JD didn't render" from the accessibility snapshot — the SDUI job page hides the
   description from the snapshot by design; read it via `browser_evaluate` (step 4.3), fall back to
@@ -722,9 +907,23 @@ Fill from `profile.yaml` ONLY. Never invent. Specifics:
   submit a generated COVER LETTER while `WRITING_MODE=review` (letters park as
   `skipped_writer_review`; short answers are fine in both modes). Salary and citizenship fields
   never go to the writer.
+- Don't keep a pre-selected/saved resume whose file name differs from the routed one, and don't
+  decide the CV from profile comments, CV variants or similar-looking names — always UPLOAD the
+  routed file (step 3 CV rule, LIVE-002); `cv_file` records what was actually sent.
 - Don't write gated/skipped/failed jobs to the DB — those go to the run log only; the DB holds
-  successful applications (`applied`/`prepared`) only.
-- Don't reopen jobs already in the DB (`applied` / `prepared`) — checked with the per-card query in
-  step 4.2, never from memory.
+  successful applications (`applied`/`prepared`), plus a transient `pending` row while a live
+  submit is in flight (steps 4.7–4.8).
+- Don't reopen jobs already in the DB (`applied` / `prepared` / `pending`) — checked with the
+  per-card query in step 4.2, never from memory.
+- Don't write ANY SQL against `applications.db` — no `INSERT`, no `UPDATE`, no `DELETE` through the
+  sqlite MCP tool or the `sqlite3` CLI. The only way to write an application is `record.py`; never
+  write the applications table with SQL (steps 4.7/4.8). The worker NEVER deletes: a failed submit's
+  leftover `pending` row is removed for you by the wrapper's `reconcile_pending.py` after the round.
+- Don't write the DB from your own python or any other program — no `python3` heredoc, no
+  `sqlite3.connect`, no node, no script of your own. EVERY application write goes through
+  `python3 record.py` (its `db_rules` checks — duplicate, blocklist, suppression — run on EVERY
+  write; a write that bypasses them also bypasses the dedup and language-stamp checks, TL-059: a
+  python heredoc wrote an applications row the guard never saw). READS stay free: the dedup,
+  suppression and daily-cap SELECTs still run as SQL through the sqlite MCP tool / `sqlite3` CLI.
 - Don't write a row with empty `relevance`/`relevance_reason` — every row gets `relevance='pass'`
   and a one-line `relevance_reason`, Easy Apply and external ATS alike (step 4.8).

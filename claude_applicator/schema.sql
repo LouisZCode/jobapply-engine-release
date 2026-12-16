@@ -1,5 +1,8 @@
 -- claude_applicator application-tracking state.
--- One row per **successful application** — status 'applied' or 'prepared' ONLY. job_id (from the
+-- One row per **successful application** — status 'applied' or 'prepared', plus a transient
+-- 'pending' row a live-mode submit writes just before the final Submit click and finalises to
+-- 'applied' right after confirmation (or reconcile_pending.py, run by the wrapper after the
+-- round, finalises/removes it) — PORT-001 B1, 2026-12-13. job_id (from the
 -- job URL) is the dedup key: before applying, Claude reads this table and skips any job already
 -- here. Gated / skipped / failed jobs are NOT stored — they live only in the per-run log
 -- (output/run_*.log). Claude upserts a row only when an application is submitted (live) or
@@ -18,7 +21,7 @@ CREATE TABLE IF NOT EXISTS applications (
     first_seen        TEXT NOT NULL,                -- when our system first saw this job
     relevance         TEXT,                         -- gate verdict: 'pass' | 'fail'
     relevance_reason  TEXT,                         -- why (matched title / excluded keyword / off-target)
-    status            TEXT NOT NULL DEFAULT 'seen', -- in practice only 'applied' or 'prepared' is stored (DB = successes only)
+    status            TEXT NOT NULL DEFAULT 'seen', -- in practice only 'applied' or 'prepared' is stored (DB = successes only), plus a transient 'pending' row: written by the worker just before Submit in live mode, finalised to 'applied' right after confirmation; reconcile_pending.py (wrapper-side) settles any leftover after the round — never hand-edited by the worker, never older than a few hours (PORT-001 B1)
     applied_at        TEXT,                         -- timestamp of a successful submit (NULL until then)
     status_updated_at TEXT NOT NULL,                -- last time status changed
     notes             TEXT,                         -- missing-answer field, error text, free notes
@@ -64,10 +67,16 @@ CREATE TABLE IF NOT EXISTS starred_msgs (
     starred_at  TEXT NOT NULL       -- UTC 'YYYY-MM-DD HH:MM:SS' when first starred
 );
 
--- Status vocabulary. The DB stores ONLY the first two (successful applications); the rest are
+-- Status vocabulary. The DB stores ONLY the first three (successful applications, plus the
+-- transient pending phase of a live-mode submit); the rest are
 -- run-log-only outcomes (output/run_*.log) and are NEVER written to this table:
 --   applied           [STORED]  submitted successfully — Easy Apply or external (applied_at set)
 --   prepared          [STORED]  walked to the review screen, submit-ready, NOT yet submitted (MODE=prepare; a human sends it)
+--   pending           [STORED, transient]  live-mode submit in flight (PORT-001 B1): written just
+--                     before the final Submit click, finalised to 'applied' right after
+--                     confirmation with the ONE UPDATE shape the rails guard allows; a leftover
+--                     pending row is finalised or removed by reconcile_pending.py (wrapper-side)
+--                     after the round — the worker never DELETEs and never hand-edits it
 --   gated_out         [run log] failed the relevance/exclude gate -> never apply
 --   skipped_no_answer [run log] a required field had no answer in profile.yaml -> skipped, not applied
 --   skipped_external  [run log] external apply needed an account/login or hit a captcha -> not completed (retry-able next run)

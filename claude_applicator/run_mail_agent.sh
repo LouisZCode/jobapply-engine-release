@@ -29,7 +29,7 @@ LOG_DIR="$DATA_ROOT/output"; mkdir -p "$LOG_DIR"
 HEARTBEAT="$LOG_DIR/launchd_mail.log"
 TS="$(date '+%Y%m%d_%H%M%S')"
 NDJSON="$LOG_DIR/mail_agent_run_${TS}.ndjson"
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # Guard hook (2026-07-30): arm guard_hook.py for the agent (see ../.claude/settings.json) —
 # it may not edit config/code/memory or mutate the DB beyond its helper's inserts.
 export JOBAPPLY_GUARD=1
@@ -94,20 +94,14 @@ cd "$DIR"
 invoke_worker "$PROMPT" 100 </dev/null >"$NDJSON" 2>>"$HEARTBEAT"
 RC=$?
 
-# cost + one-line summary out of the trace's final result event (best-effort). A pi run
-# prints its final text on stdout and emits no Claude "result" event — say so instead
-# of failing on the missing cost line.
-python3 - "$NDJSON" >> "$HEARTBEAT" 2>/dev/null <<'PY' || true
-import json, sys
-cost, txt = None, ""
-for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
-    try:
-        ev = json.loads(line)
-    except Exception:
-        continue
-    if ev.get("type") == "result":
-        cost = ev.get("total_cost_usd")
-        txt = (ev.get("result") or "")[:300].replace("\n", " ")
+# cost + one-line summary out of the trace (best-effort). STREAM-001: trace_result.py
+# reads both dialects — Claude's final result event and pi's `--mode json` (cost = the
+# sum of its per-call costs); a trace without a cost says so instead of failing.
+python3 - "$DIR/trace_result.py" "$NDJSON" >> "$HEARTBEAT" 2>/dev/null <<'PY' || true
+import json, subprocess, sys
+res = json.loads(subprocess.run([sys.executable, sys.argv[1], "json", sys.argv[2]],
+                                capture_output=True, text=True).stdout or "{}")
+cost, txt = res.get("cost_usd"), (res.get("summary") or "")[:300].replace("\n", " ")
 if cost is not None:
     print("[mail-agent ${:.2f}] {}".format(cost, txt))
 else:

@@ -27,6 +27,23 @@ key that may belong to either Z.ai platform — the model id picks the platform
 open.bigmodel.cn) — so the separate `zai_cn` provider id is retired. Legacy
 `zai_cn` ids already in app_state (saved brain, saved models, probe records) read
 as `zai`; a read never rewrites app_state, a save normalizes the store.
+
+ONEAI-001 (owner, 2026-12-10; PAGES-001 3.2 rework): TWO engine pieces.
+
+1. Claude connects EITHER by account login (the Claude CLI — today's path, the
+   default) OR by API key (pi runs the Anthropic provider, model `anthropic/<model>`,
+   key env ANTHROPIC_API_KEY from the user's key store; worker_lib.sh maps a stored
+   `anthropic` entry to that env name). The method is saved in app_state
+   (connection_methods["claude"]) via set_claude_method(); MISSING = "login" =
+   today's behavior. Whichever method is picked is the only one used; the other is
+   unused, not deleted (the CLI login and a stored key both survive a switch).
+2. The model lists are CURATED (provider_models): a short ordered list per provider,
+   recommended cheap model first, every id verified against `pi --list-models`
+   (2026-12-10) or the Claude CLI's accepted names. The page renders the choices via
+   provider_model_choices() (display label + stored value + recommended flag) and
+   expands one choice to its real-call candidates via model_probe_candidates() —
+   for Z.ai ONE bare name is ONE model on TWO platforms; the save/test probe picks
+   the platform, the user never sees "international/China".
 """
 
 import json
@@ -56,9 +73,234 @@ APPLICATION_MODELS = {
 # Which harness an option runs through — every id not listed here runs through pi.
 HARNESS = {"claude": "claude"}
 
+# ONEAI-001 (2026-12-10): Claude by API key runs through pi with the Anthropic
+# provider — its stored ids carry the anthropic/ platform prefix and its default
+# (recommended) model. The LOGIN method's ids are the Claude CLI's own names
+# (APPLICATION_MODELS["claude"]).
+CLAUDE_API_KEY_PREFIX = "anthropic/"
+CLAUDE_API_KEY_DEFAULT_MODEL = "anthropic/claude-haiku-5-5"
+
+# ONEAI-001 (2026-12-10): the Claude connection METHODS. "login" = the Claude CLI's
+# own account login (today's path; also the default when nothing is saved),
+# "api_key" = pi with the stored Anthropic key. Exactly the picked one is used.
+CLAUDE_METHODS = ("login", "api_key")
+
+# ONEAI-001 / PAGES-001 3.2 (owner, 2026-12-10): the CURATED per-provider model
+# lists — (bare model name, display label), RECOMMENDED (cheap) FIRST, each name
+# verified present in `pi --list-models <provider>` on 2026-12-10 (pi 1.7.x:
+# zai glm-5.3-flash/glm-5.3/glm-5.4, anthropic claude-haiku-5-5/claude-sonnet-5-5/
+# claude-opus-5-5, openai gpt-5.4-mini/gpt-5.5/gpt-5.3-codex) — or, for Claude by
+# login, in the Claude CLI's accepted names. Z.ai names are stored WITHOUT the
+# platform prefix: the platform is picked automatically by the save/test probe
+# (model_probe_candidates), so the user never sees "international/China". The stored
+# (run) id adds the provider platform prefix: zai/<name> or zai-coding-cn/<name>,
+# openai/<name> for codex, anthropic/<name> for Claude by API key; Claude by login
+# stores the CLI name as-is. OpenRouter has NO fixed list (one key, many models) —
+# the page renders a free-text field there.
+PROVIDER_MODELS = {
+    "zai": (
+        ("glm-5.3-flash", "GLM 5.3 Flash"),
+        ("glm-5.3", "GLM 5.3"),
+        ("glm-5.4", "GLM 5.4"),
+    ),
+    "claude": (
+        ("claude-haiku-5-5", "Claude Haiku 5.5"),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+        ("claude-opus-5-5", "Claude Opus 5.5"),
+    ),
+    "codex": (
+        ("gpt-5.4-mini", "GPT-5.4 Mini"),
+        ("gpt-5.5", "GPT-5.5"),
+        ("gpt-5.3-codex", "GPT-5.3 Codex"),
+    ),
+    "openrouter": (),
+}
+
 # BRAIN-003 Stage 3b: legacy provider ids that now read as their current one —
 # `zai_cn` is retired (`zai` is ONE key; the model id picks the Z.ai platform).
 _LEGACY_IDS = {"zai_cn": "zai"}
+
+# PAGES-001 step 3 (owner answer 3, 2026-12-10): the model is chosen on Connections,
+# provider FIRST then model — so this is the provider order the Intelligence card
+# lists (Z.ai, Claude, Codex (OpenAI), OpenRouter) and the set of ids it accepts in
+# ?provider=. ONEAI-001: the choice made here is THE one AI for every part.
+PROVIDER_ORDER = ("zai", "claude", "codex", "openrouter")
+
+# The two model ids a Z.ai Coding-Plan key may answer on, in probe order — ONE key,
+# the id picks the platform (zai/ = international api.z.ai, zai-coding-cn/ = China
+# open.bigmodel.cn). ZAI_PLATFORM_MODELS[0] must equal APPLICATION_MODELS["zai"]
+# (the default everywhere else comes from APPLICATION_MODELS).
+ZAI_PLATFORM_MODELS = ["zai/glm-5.3-flash", "zai-coding-cn/glm-5.3-flash"]
+
+
+def provider_models(provider):
+    """The model CHOICE VALUES for a provider — a SHORT ordered list, recommended
+    (cheap) first (ONEAI-001 / PAGES-001 answer 3: the model is chosen on the
+    Intelligence card, nowhere else). Every id is verified against `pi --list-models`
+    (2026-12-10) or the Claude CLI's accepted names. zai returns the bare GLM names
+    (NO platform prefix — the platform is picked by the save/test probe, the user
+    never sees it); claude follows the connection method (login: the Claude CLI
+    names; api_key: pi ids with the anthropic/ prefix); codex the openai/-prefixed
+    pi ids. An EMPTY list (OpenRouter: one key, many models — there is no fixed
+    list to know) means the page renders a free-text model field with an example
+    placeholder instead. The saved model for a provider (a probe-verified stored
+    id, e.g. zai-coding-cn/glm-5.4) may carry a platform prefix — the page matches
+    choices by bare name via saved_model_choice()."""
+    pid = _current_id(provider)
+    if pid == "zai":
+        return [name for name, _label in PROVIDER_MODELS["zai"]]
+    if pid == "claude":
+        names = [name for name, _label in PROVIDER_MODELS["claude"]]
+        if claude_method() == "api_key":
+            return [CLAUDE_API_KEY_PREFIX + name for name in names]
+        return names
+    if pid == "codex":
+        return ["openai/" + name for name, _label in PROVIDER_MODELS["codex"]]
+    return []
+
+
+# The platform prefixes a provider's STORED ids may carry (the run ids — pi and the
+# engine need the platform; the display and the choice matching strip it).
+_PROVIDER_MODEL_PREFIXES = {
+    "zai": ("zai/", "zai-coding-cn/"),
+    "claude": (CLAUDE_API_KEY_PREFIX,),
+    "codex": ("openai/",),
+}
+
+
+def _bare_model_name(pid, model_id):
+    """A stored model id without its platform prefix ('zai-coding-cn/glm-5.4' ->
+    'glm-5.4'); a value with no known prefix passes through unchanged."""
+    model_id = (model_id or "").strip()
+    for prefix in _PROVIDER_MODEL_PREFIXES.get(pid, ()):
+        if model_id.startswith(prefix):
+            return model_id[len(prefix):]
+    return model_id
+
+
+def provider_model_choices(provider):
+    """[{value, label, recommended}] — the Intelligence card's model rows (the
+    (display label, stored model id) pairs the page renders): value is EXACTLY a
+    provider_models() entry (the save route posts it back verbatim), label is the
+    display name, recommended marks the first row (the cheap default the card
+    pre-selects). OpenRouter: [] — free text."""
+    pid = _current_id(provider)
+    labels = dict(PROVIDER_MODELS.get(pid, ()))
+    out = []
+    for i, value in enumerate(provider_models(provider)):
+        out.append({
+            "value": value,
+            "label": labels.get(_bare_model_name(pid, value), value),
+            "recommended": i == 0,
+        })
+    return out
+
+
+def provider_recommended(provider):
+    """The provider's RECOMMENDED default model value — provider_models()' first
+    entry — or None when the provider has no fixed list (openrouter: free text)."""
+    values = provider_models(provider)
+    return values[0] if values else None
+
+
+def model_probe_candidates(provider, value):
+    """[(model_id, platform_label)] — the real-call candidates a save/test runs for
+    one model CHOICE VALUE, in probe order; the FIRST that answers is the stored id
+    (set_application_brain saves it and pushes it to run_config). Z.ai: ONE bare
+    name is ONE model on TWO platforms — international (api.z.ai) first, then China
+    (open.bigmodel.cn) — so the probe picks the platform and the user never sees
+    it; a value that already carries a zai platform prefix is fixed (a re-test of
+    an old saved id). Every other provider runs exactly the value it was given,
+    with no platform label. Unknown provider or empty value: [] (never probe)."""
+    pid = _current_id(provider)
+    value = (value or "").strip()
+    if not value or pid not in PROVIDER_ORDER:
+        return []   # unknown provider: nothing to probe (fail closed)
+    if pid == "zai" and not value.startswith(_PROVIDER_MODEL_PREFIXES["zai"]):
+        return [("zai/" + value, "international platform"),
+                ("zai-coding-cn/" + value, "China platform")]
+    return [(value, "")]
+
+
+def model_display(provider, stored_id):
+    """The display label for a stored model id — 'GLM 5.3 Flash', 'Claude Haiku
+    5.5', 'GPT-5.4 Mini' — with any platform prefix stripped (the user never sees
+    'international/China'); openrouter ids and anything unknown show as themselves."""
+    pid = _current_id(provider)
+    stored_id = (stored_id or "").strip()
+    bare = _bare_model_name(pid, stored_id)
+    for name, label in PROVIDER_MODELS.get(pid, ()):
+        if name == bare:
+            return label
+    return stored_id
+
+
+def saved_model_choice(provider):
+    """The saved per-provider model as a provider_models() CHOICE VALUE ("" when the
+    saved id maps to none — a free-text openrouter id passes through as itself) — so
+    the card can preselect the row the user picked last. Platform prefixes are
+    stripped for the match (a saved zai-coding-cn/glm-5.3-flash preselects the bare
+    glm-5.3-flash row); a claude id saved under the OTHER connection method maps to
+    nothing (its shape does not fit, exactly like application_brain() reads it)."""
+    pid = _current_id(provider)
+    st = state.load_state()
+    saved = (_legacy_mapped(st.get("application_models") or {})).get(pid) or ""
+    saved = saved.strip()
+    if not saved:
+        return ""
+    values = provider_models(provider)
+    if saved in values:
+        return saved
+    if not values:
+        return saved   # no fixed list (openrouter): free text passes through
+    if pid == "claude":
+        return ""  # a cross-method shape never matches a row
+    bare = _bare_model_name(pid, saved)
+    for value in values:
+        if _bare_model_name(pid, value) == bare:
+            return value
+    return ""
+
+
+def claude_method():
+    """How the user connects Claude (ONEAI-001): 'login' (the Claude CLI's own
+    account login — today's behavior and the default when NOTHING is saved) or
+    'api_key' (pi runs the Anthropic provider with the stored ANTHROPIC_API_KEY).
+    Whichever is picked is the only one used; an unknown saved value reads as
+    'login' (fail closed to today's behavior)."""
+    methods = state.load_state().get("connection_methods") or {}
+    method = str(methods.get("claude") or "").strip()
+    return method if method in CLAUDE_METHODS else "login"
+
+
+def set_claude_method(method):
+    """Validates and saves the Claude connection method ('login' | 'api_key') —
+    app_state connection_methods["claude"]. Raises ValueError on anything else.
+    Saves NOTHING else: the CLI login, the stored Anthropic key, the saved model
+    choice and the verdict records are all left untouched — switching the method
+    only changes which of them is USED (a saved model choice from the other method
+    reads as no choice until it is re-picked and re-tested, see application_brain).
+    Returns the normalized method."""
+    method = (method or "").strip()
+    if method not in CLAUDE_METHODS:
+        raise ValueError("Claude connects by login or by API key.")
+    methods = dict(state.load_state().get("connection_methods") or {})
+    methods["claude"] = method
+    state.update_state(connection_methods=methods)
+    return method
+
+
+def _claude_model_fits_method(model, method):
+    """Whether a stored/proposed claude model id has the shape its connection method
+    runs: api_key needs the anthropic/ prefix (a pi id), login needs a bare CLI
+    name. The fail-closed check behind application_brain() and
+    validate_application_brain(): a model saved under the OTHER method never runs."""
+    model = (model or "").strip()
+    if not model:
+        return False
+    if method == "api_key":
+        return model.startswith(CLAUDE_API_KEY_PREFIX) and len(model) > len(CLAUDE_API_KEY_PREFIX)
+    return not model.startswith(CLAUDE_API_KEY_PREFIX)
 
 
 def _current_id(pid):
@@ -142,6 +384,40 @@ def application_options():
         model = saved.get(pid) or APPLICATION_MODELS[pid]
         harness = HARNESS.get(pid, "pi")
         if pid == "claude":
+            # ONEAI-001 (owner, 2026-12-10): Claude connects by LOGIN (the CLI, the
+            # default) or by API KEY (pi + the stored Anthropic key) — the picked
+            # method is the only one used; the other stays stored but unused.
+            if claude_method() == "api_key":
+                model = saved.get("claude") or ""
+                if not _claude_model_fits_method(model, "api_key"):
+                    model = CLAUDE_API_KEY_DEFAULT_MODEL
+                harness = "pi"   # the key method runs through pi, like every key provider
+                available = state.pi_cli_path() is not None and bool(keys.get_key("anthropic"))
+                if available:
+                    why_not = ""
+                elif state.pi_cli_path() is None:
+                    why_not = ("pi is not installed — run "
+                               "`curl -fsSL https://pi.dev/install.sh | sh` once.")
+                else:
+                    why_not = "Add your Anthropic API key first."
+                # verified = the save-time probe of THIS method (recorded under the
+                # provider id like every key provider), not the login probe.
+                record = tests.get("claude") or {}
+                verified = bool(record.get("real_call")) and bool(record.get("ok"))
+                verified_at = str(record.get("at") or "") if verified else ""
+                verified_model = str(record.get("model") or "") if verified else ""
+                out.append({
+                    "id": "claude",
+                    "label": "Claude",
+                    "harness": harness,
+                    "model": model,
+                    "available": available,
+                    "why_not": why_not,
+                    "verified": verified,
+                    "verified_at": verified_at,
+                    "verified_model": verified_model,
+                })
+                continue
             available = bool(st.get("claude_connected")) and state.claude_cli_path() is not None
             if available:
                 why_not = ""
@@ -194,9 +470,11 @@ def application_options():
 
 def application_brain():
     """(id, model, option) for the saved choice — or (None, None, None) when nothing
-    is saved or the saved option is no longer available (key removed, CLI gone…).
-    The Connections page uses this to pre-check the radio and to warn when the choice
-    stopped working."""
+    is saved, the saved option is no longer available (key removed, CLI gone…), or
+    the saved claude model was saved under the OTHER connection method (ONEAI-001:
+    its shape does not fit — an anthropic/ id under login, a bare CLI name under
+    api_key). The Connections page uses this to pre-check the radio and to warn when
+    the choice stopped working."""
     st = state.load_state()
     # BRAIN-003 Stage 3b: a legacy saved id (`zai_cn`) reads as its current one.
     brain_id = _current_id((st.get("application_brain") or "").strip())
@@ -205,7 +483,12 @@ def application_brain():
     model = (st.get("application_model") or "").strip()
     for option in application_options():
         if option["id"] == brain_id and option["available"]:
-            return brain_id, model or option["model"], option
+            model = model or option["model"]
+            if brain_id == "claude" and not _claude_model_fits_method(model, claude_method()):
+                # saved under the other method — reads as no choice (fail closed,
+                # nothing is rewritten; the user re-picks and re-tests)
+                return None, None, None
+            return brain_id, model, option
     return None, None, None
 
 
@@ -232,6 +515,18 @@ def validate_application_brain(brain_id, model):
         raise ValueError("The model can't contain spaces — it's one id, like zai/glm-5.3-flash.")
     if len(model) > 80:
         raise ValueError("The model is too long (80 characters at most).")
+    # ONEAI-001: the model must fit the Claude connection method that will run it —
+    # api_key runs pi ids (anthropic/<model>), login runs the CLI's own names.
+    if brain_id == "claude":
+        method = claude_method()
+        if not _claude_model_fits_method(model, method):
+            if method == "api_key":
+                raise ValueError(
+                    "Claude is connected by API key — pick a model like {}.".format(
+                        CLAUDE_API_KEY_DEFAULT_MODEL))
+            raise ValueError(
+                "Claude is connected by login — pick a Claude model like {}.".format(
+                    APPLICATION_MODELS["claude"]))
     return option
 
 

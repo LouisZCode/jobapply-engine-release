@@ -158,9 +158,16 @@ def _write_private(path, text):
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
 
 
+# PORT-002 (2026-12-03): ports no user is ever given. 9223 is the owner's Pi Brave DevTools
+# port (Playwright for pi sessions attaches there); a JobApply Chrome on it could be driven
+# by another session. launch_chrome.sh never launches on these either.
+RESERVED_CDP_PORTS = frozenset({9223})
+
+
 def _next_cdp_port():
-    """9222 + the smallest index >= 1 not used by another user's user.json."""
-    used = set()
+    """The smallest port from 9223 up that no other user's user.json holds and that is
+    not reserved (RESERVED_CDP_PORTS) — so the first new user gets 9224."""
+    used = set(RESERVED_CDP_PORTS)
     for name in list_users():
         port = (load(name) or {}).get("cdp_port")
         if isinstance(port, int):

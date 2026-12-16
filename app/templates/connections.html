@@ -1,5 +1,17 @@
 {% extends "layout.html" %}
 {% block title %}Connections — Job Apply{% endblock %}
+{% block main_class %} content-broad{% endblock %}
+
+{# ERRORS-001: every error banner on this page shows ONE plain sentence (the friendly
+   message) and puts the raw text ONLY inside a collapsed Details block — escaped by
+   Jinja, scrubbed + capped by lib/friendly.py before it ever reaches the page. #}
+{% macro result_banner(kind, message, details, cls="") %}
+<div class="banner {{ kind }}{{ (' ' ~ cls) if cls else '' }}">
+  <span class="banner-line">{{ message }}</span>
+  {% if details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ details }}</pre></details>{% endif %}
+</div>
+{% endmacro %}
+
 {% block content %}
 <h1>Connections</h1>
 
@@ -7,367 +19,485 @@
   <div class="banner warn">APP_TEST=1 is set — connection actions are stubbed (nothing real runs). Used for automated testing only.</div>
 {% endif %}
 
-{# LinkedIn ------------------------------------------------------------------ #}
+{# 3.1 Job boards (PAGES-001 step 3) — LinkedIn is the one board today: logo + name
+   on the left of the row, the status on the right (the same right-side placement the
+   Schedule Gmail/Writer cards use). Not connected: open the agent Chrome and sign in
+   once — the page checks by itself. Connected: no buttons except a quiet "Check
+   again", which reopens + re-verifies through the same launch action. #}
+{# RESP-001: the three cards sit in ONE auto-fit grid — Job boards and AI usage
+   pair beside each other on wide windows (dense packing), Intelligence spans the
+   full row; at the 960px minimum everything stacks in the usual order. #}
+<div class="card-grid conn-grid">
 <div class="card" id="linkedin">
   <div class="card-head">
-    <h2>LinkedIn</h2>
-    <span class="status-line {{ 'on' if status.linkedin_confirmed else 'off' }}">
-      <span class="dot"></span>{{ 'Connected' if status.linkedin_confirmed else 'Not connected' }}
+    <h2>Job boards</h2>
+  </div>
+
+  <div class="conn-board-row">
+    <span class="conn-board-name"><img src="{{ url_for('static', path='logos/linkedin.svg') }}?v={{ static_version }}" alt="" width="18" height="18">LinkedIn</span>
+    <span class="conn-side">
+      {% if linkedin_connected %}
+      <span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="conn-side-text">Connected</span>
+      <span class="vh">Done</span>
+      {% else %}
+      <span class="home-check todo" aria-hidden="true"></span>
+      <span class="conn-side-text">Not connected</span>
+      <span class="vh">Not done</span>
+      {% endif %}
     </span>
   </div>
 
   {% if not chrome_installed %}
-    <div class="banner warn" style="margin-top:12px;">
+    <div class="banner warn">
       <strong>Google Chrome isn't installed yet.</strong> LinkedIn runs through Chrome (in the
       background — you don't have to switch browsers).
       <p style="margin:8px 0 0;"><a class="btn small" href="https://www.google.com/chrome/" target="_blank" rel="noopener">Download Google Chrome</a></p>
     </div>
-    <script>
-    (function () {
-      var t = setInterval(function () {
-        fetch("{{ url_for('prereqs') }}").then(function (r) { return r.json(); }).then(function (p) {
-          if (p.chrome) { clearInterval(t); window.location.replace(window.location.pathname + '#linkedin'); }
-        }).catch(function () {});
-      }, 4000);
-    })();
-    </script>
   {% endif %}
 
-  {% if action_result and action_name == 'linkedin_launch' and not (action_result.ok and status.linkedin_confirmed) %}
-    <div class="banner {{ 'ok' if action_result.ok else 'bad' }}" style="margin-top:12px;">
-      {{ action_result.message or ('Chrome is open.' if action_result.ok else 'Chrome could not be opened.') }}
-      {% if not action_result.ok and (action_result.stdout or action_result.stderr) %}
-        <pre class="log">{{ (action_result.stdout ~ "\n" ~ action_result.stderr).strip() }}</pre>
-      {% endif %}
-    </div>
+  {% if action_result and action_name == 'linkedin_launch' and not (action_result.ok and linkedin_connected) %}
+    {{ result_banner('ok' if action_result.ok else 'bad',
+                     action_result.message or ('LinkedIn is open.' if action_result.ok else 'LinkedIn could not be opened.'),
+                     action_result.details if not action_result.ok else None) }}
   {% endif %}
 
   <div class="actions-row">
     <form method="post" action="{{ url_for('connections_linkedin_launch') }}">
-      <button type="submit" class="btn {{ 'secondary' if status.linkedin_confirmed else '' }}" {{ 'disabled' if not chrome_installed }}>
-        {{ 'Open LinkedIn' if status.linkedin_confirmed else 'Log in to LinkedIn' }}
+      <button type="submit" class="btn {{ 'secondary' if linkedin_connected else '' }}" {{ 'disabled' if not chrome_installed }}>
+        {{ 'Check again' if linkedin_connected else 'Open LinkedIn' }}
       </button>
     </form>
-    {% if not status.linkedin_confirmed %}
-      <span class="note">Sign in once in the Chrome window that opens — this turns green by itself.</span>
+    {% if not linkedin_connected %}
+      <span class="note">LinkedIn opens in the app's Chrome window — sign in once there; the status turns green by itself.</span>
     {% endif %}
   </div>
 
-  {% if not status.linkedin_confirmed %}
-    <script>
-    (function () {
-      var t = setInterval(function () {
-        fetch("{{ url_for('linkedin_status') }}").then(function (r) { return r.json(); }).then(function (p) {
-          if (p.confirmed) { clearInterval(t); window.location.replace(window.location.pathname + '#linkedin'); }
-        }).catch(function () {});
-      }, 4000);
-    })();
-    </script>
-  {% endif %}
-</div>
+  <p class="note conn-more">More job boards later.</p>
 
-{# Applications — which AI fills in the forms (BRAIN-001b; BRAIN-003 Stage 3b S4:
-   ONE connection at a time gives the card two shapes. When the single available
-   option IS the saved choice it is ONE line — no radio, no Save button; a change
-   is tested and saved at once. Otherwise (nothing saved, or two options — a
-   legacy state) it is the picker: selected = saved (A6), a radio is checked only
-   when that option IS the saved choice, no Save button.) ------------------------ #}
-<div class="card" id="applications">
-  <div class="card-head">
-    <h2>Applications</h2>
-  </div>
-  {% if action_result and action_name == 'application_brain' %}
-    <div class="banner {{ 'ok' if action_result.ok else 'bad' }}" style="margin-top:12px;">{{ action_result.message }}</div>
-  {% endif %}
-
-  {# app_brain is (id, model, option) — an all-None tuple when nothing usable is saved #}
-  {% set brain_id = app_brain[0] if app_brain else none %}
-  {# BRAIN-003 (A6): only AVAILABLE options are offered, and a radio is checked ONLY
-     when that option is the saved choice — BRAIN-001c's "first available preselected"
-     rule is retired (with save-on-change nothing needs it). #}
-  {% set offered = app_options | selectattr('available') | list %}
-  {# BRAIN-003 Stage 3b (S4): ONE connection at a time — when the single available
-     option IS the saved choice the picker collapses to ONE line: no radio, no Save
-     button; editing the model field submits at once (tested and saved, S6). Every
-     other state keeps the picker below. #}
-  {% if offered | length == 1 and brain_id == offered[0].id %}
-    {% set o = offered[0] %}
-    <form method="post" action="{{ url_for('connections_application_brain') }}" id="app-brain-form">
-      <div class="field brain-option">
-        <input type="hidden" name="brain" value="{{ o.id }}">
-        <label>Your AI for applications: <strong>{{ o.label }}</strong> —</label>
-        <input type="text" name="model" value="{{ o.model }}" class="brain-model">
-        <p class="note">provider/model, for example zai/glm-5.3-flash — a change is tested and saved at once.</p>
-        {# BRAIN-003: "tested" only when the saved model IS the model that answered —
-           a model changed after the test has not answered a real call yet #}
-        {% if o.verified and o.verified_model == app_brain[1] %}
-          <p class="note">Tested {{ o.verified_at }} with {{ o.verified_model }}.</p>
-        {% else %}
-          <p class="note">Not verified with a real call yet — change the key or the model to test it.</p>
-        {% endif %}
-      </div>
-    </form>
-    <script>
-    // BRAIN-003 Stage 3b (S4): one line, no Save button — any change (the model
-    // field here) submits at once; the server probes before it saves (S6). Without
-    // JS the card cannot save — accepted, the page already depends on JS for the
-    // same submit-on-change rule in the picker below.
-    (function () {
-      var form = document.getElementById('app-brain-form');
-      if (!form) return;
-      form.addEventListener('change', function () { form.submit(); });
-    })();
-    </script>
-  {% else %}
-  <p class="note">The AI that reads job posts and fills in the forms for you. Pick one; you can change it later.</p>
-  {% if not offered %}
-    <p class="note">No AI can be reached yet — add a key below or connect Claude; whatever answers a real call appears here.</p>
-  {% elif not brain_id %}
-    <p class="note">No AI is set to fill in applications yet — pick one.</p>
-  {# BRAIN-003: "tested" only when the saved model IS the model that answered — a model changed after the test has not answered a real call; the next round's step 0a probes it. #}
-  {% elif app_brain[2].verified_at and app_brain[2].verified_model == app_brain[1] %}
-    <p class="note">Set: {{ app_brain[2].label }} — {{ app_brain[1] }} · tested {{ app_brain[2].verified_at }}</p>
-  {% else %}
-    <p class="note">Set: {{ app_brain[2].label }} — {{ app_brain[1] }} · not tested with a real call yet</p>
-  {% endif %}
-
-  {% if offered %}
-  <form method="post" action="{{ url_for('connections_application_brain') }}" id="app-brain-form">
-    {% for o in offered %}
-      <div class="field brain-option">
-        <label class="checkbox-row brain-head">
-          <input type="radio" name="brain" value="{{ o.id }}"
-                 {{ 'checked' if o.id == brain_id }}>
-          <span>
-            <strong>{{ o.label }}</strong> —
-            <span class="note">{{ 'Claude, with your Claude login' if o.id == 'claude' else (o.label ~ ' key, through pi') }}</span>
-          </span>
-        </label>
-        {# BRAIN-003 (A6): the option's save-time real-call verdict #}
-        {% if o.verified %}
-          <p class="note">Answered a real call on {{ o.verified_at }} with {{ o.verified_model }}.</p>
-        {% else %}
-          <p class="note">Not verified with a real call yet — change the key to test it.</p>
-        {% endif %}
-        <input type="text" name="model" value="{{ o.model }}" class="brain-model"
-               {{ 'disabled' if o.id != brain_id }}>
-        <p class="note">provider/model, for example zai/glm-5.3-flash</p>
-      </div>
-    {% endfor %}
-  </form>
+  {% if not chrome_installed %}
   <script>
-  // BRAIN-003 (A6): selected = saved (owner, 2026-11-29) — no Save button. Only the
-  // CHECKED option's model field submits (the server reads one "model" field; disabled
-  // inputs don't post), and ANY change in the form — picking a radio or editing the
-  // checked option's model — saves at once (POST -> 303 -> the page reloads with the
-  // flash). Without JS the card cannot save — accepted, the page already depends on
-  // JS for the same model-field rule.
   (function () {
-    var form = document.getElementById('app-brain-form');
-    if (!form) return;
-    var sync = function () {
-      var checked = form.querySelector('input[name="brain"]:checked');
-      var row = checked ? checked.closest('.brain-option') : null;
-      form.querySelectorAll('.brain-option').forEach(function (opt) {
-        var radio = opt.querySelector('input[name="brain"]');
-        var field = opt.querySelector('input[name="model"]');
-        if (field) field.disabled = !radio || radio.disabled || !row || opt !== row;
-      });
-    };
-    form.addEventListener('change', function () { sync(); form.submit(); });
-    sync();
+    var t = setInterval(function () {
+      fetch("{{ url_for('prereqs') }}").then(function (r) { return r.json(); }).then(function (p) {
+        if (p.chrome) { clearInterval(t); window.location.replace(window.location.pathname + '#linkedin'); }
+      }).catch(function () {});
+    }, 4000);
   })();
   </script>
   {% endif %}
+  {% if not linkedin_connected %}
+  <script>
+  (function () {
+    var t = setInterval(function () {
+      fetch("{{ url_for('linkedin_status') }}").then(function (r) { return r.json(); }).then(function (p) {
+        if (p.confirmed) { clearInterval(t); window.location.replace(window.location.pathname + '#linkedin'); }
+      }).catch(function () {});
+    }, 4000);
+  })();
+  </script>
   {% endif %}
 </div>
 
-{# Claude — BRAIN-003 Stage 3b (S4): ONE connection at a time gives the card three
-   states. Connected (claude_ready): the tested-at note, the helper note, the
-   probe's ok banner, the disconnect flash and ONE Disconnect button — no Log in /
-   Check. Not connected while a key is the connection: exactly one note pointing
-   at the other AI — no banner, no buttons. Not connected with nothing else
-   connected: today's install banner, Log in + Check and helper note. #}
-<div class="card" id="claude">
-  <div class="card-head">
-    <h2>Claude</h2>
-    <span class="status-line {{ 'on' if claude_ready else 'off' }}">
-      <span class="dot"></span>{{ 'Connected' if claude_ready else 'Not connected' }}
-    </span>
-  </div>
-
-  {% if claude_ready %}
-    <p class="note">Claude · connected · tested {{ claude_probe_checked_at }}</p>
-    <p class="note">One way to run applications. Also required for the helper jobs on the Documents page (generate a CV, draft answers).</p>
-
-    {% if action_result and action_name == 'claude_probe' and action_result.ok and action_result.message %}
-      {# BRAIN-003 (A4): an ok probe IS the decision — it set Claude as the AI for applications #}
-      <div class="banner ok" style="margin-top:12px;">{{ action_result.message }}</div>
-    {% endif %}
-
-    {# BRAIN-003 Stage 3b (S2): the Disconnect flash — rendered in every state,
-       since a disconnect lands the redirect OUTSIDE this connected state #}
-    {% if action_result and action_name == 'claude_disconnect' and action_result.message %}
-      <div class="banner ok" style="margin-top:12px;">{{ action_result.message }}</div>
-    {% endif %}
-
-    <div class="actions-row">
-      <form method="post" action="{{ url_for('connections_claude_disconnect') }}">
-        <button type="submit" class="btn secondary">Disconnect</button>
-      </form>
-    </div>
-  {% elif key_hints %}
-    {# BRAIN-003 Stage 3b (S4): a key is the one connection — Claude offers nothing
-       here until that connection is disconnected #}
-    {% if action_result and action_name == 'claude_disconnect' and action_result.message %}
-      <div class="banner ok" style="margin-top:12px;">{{ action_result.message }}</div>
-    {% endif %}
-    <p class="note">Another AI is connected. Disconnect it to use Claude.</p>
-  {% else %}
-    <p class="note">One way to run applications. Also required for the helper jobs on the Documents page (generate a CV, draft answers).</p>
-
-    {% if action_result and action_name == 'claude_disconnect' and action_result.message %}
-      <div class="banner ok" style="margin-top:12px;">{{ action_result.message }}</div>
-    {% endif %}
-
-    {% if not claude_cli %}
-      <div class="banner warn" style="margin-top:12px;">
-        <strong>The AI CLI (Claude Code) isn't installed yet.</strong> Install it, then come back here:
-        <pre class="log">curl -fsSL https://claude.ai/install.sh | bash</pre>
-      </div>
-    {% endif %}
-
-    {% if action_result and action_name == 'claude_probe' and not action_result.ok %}
-      <div class="banner bad" style="margin-top:12px;">
-        The AI CLI didn't answer — log in below, then check again.
-        {% if action_result.stdout or action_result.stderr %}
-          <pre class="log">{{ (action_result.stdout ~ "\n" ~ action_result.stderr).strip() | truncate(600) }}</pre>
-        {% endif %}
-      </div>
-    {% endif %}
-
-    {% if action_result and action_name == 'claude_probe' and action_result.ok and action_result.message %}
-      {# BRAIN-003 (A4): an ok probe IS the decision — it set Claude as the AI for applications #}
-      <div class="banner ok" style="margin-top:12px;">{{ action_result.message }}</div>
-    {% endif %}
-
-    {% if action_result and action_name == 'claude_terminal' %}
-      <div class="banner {{ 'ok' if action_result.ok else 'bad' }}" style="margin-top:12px;">
-        {{ 'Terminal opened — finish logging in there, then press Check.' if action_result.ok else 'Could not open Terminal.' }}
-      </div>
-    {% endif %}
-
-    <div class="actions-row">
-      {% if claude_cli and not claude_ready %}
-        <form method="post" action="{{ url_for('connections_claude_terminal') }}">
-          <button type="submit" class="btn">Log in to the AI</button>
-        </form>
-      {% endif %}
-      <form method="post" action="{{ url_for('connections_claude_probe') }}">
-        <button type="submit" class="btn secondary" {{ 'disabled' if not claude_cli }}>
-          {{ 'Check again' if claude_ready else 'Check' }}
-        </button>
-      </form>
-      {% if claude_cli and not claude_ready %}
-        <span class="note">Log in opens a Terminal window with your own AI account — this app never sees the password.</span>
-      {% endif %}
-    </div>
-  {% endif %}
-</div>
-
-{# Intelligence — API keys. BRAIN-003 Stage 3b (S4): ONE connection at a time —
-   the store holds at most ONE entry, so the card is either that ONE connected row
-   (hints only, the platform-aware Tested note, Change + Disconnect — no other
-   provider listed anywhere), or, when Claude is the connection, a single note
-   saying so with no inputs at all, or, when nothing is connected, every provider's
-   plain tested-on-save input as before. Disconnect removes the stored key (the
-   button text; the route stays connections_keys_remove). #}
+{# 3.2 Intelligence (PAGES-001 step 3 rework, owner design 2026-12-10) — THE one AI
+   JobApply uses for every part. The title row carries NO status (each provider row
+   shows its own); the four provider rows each show THEIR OWN connection status on
+   the right; BLUE (the .selected class + the checked radio) ALWAYS marks THE AI IN
+   USE — the saved application brain. It never moves on ?provider= browsing: only a
+   successful switch (a CONNECTED provider whose automatic test answers) moves it,
+   and nothing saved means no blue row. Browsing a provider that is not in use (to
+   connect or Edit it) marks that row "viewing" — a neutral outline, no radio — and
+   the section below names it ("Connect Codex (OpenAI)"); below it the model select
+   (recommended preselected when nothing is saved). No manual test button: every test is automatic and runs
+   BEFORE anything is saved (BRAIN-003) — connecting, an Edit change, a model
+   change, selecting an already-connected provider; failures answer in plain
+   language with the raw text only in Details (ERRORS-001). The title row's spinner
+   appears only while the Claude login waiter quietly tests in the background. #}
 <div class="card" id="intelligence">
   <div class="card-head">
-    <h2>Intelligence — API keys</h2>
-    <span class="status-line {{ 'on' if key_hints else 'off' }}">
-      <span class="dot"></span>{{ '%d key%s set' % (key_hints | length, 's' if key_hints | length != 1 else '') if key_hints else 'None set' }}
+    <h2>Intelligence</h2>
+    <span class="conn-side" id="intel-side" data-running="{{ '1' if test_running else '' }}">
+      {% if test_running %}
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="conn-side-text" aria-live="polite">Testing {{ intel_label }}…</span>
+      {% endif %}
     </span>
   </div>
 
-  {% if action_result and action_name in ('key_save', 'key_remove') %}
-    <div class="banner {{ 'ok' if action_result.ok else 'bad' }}" style="margin-top:12px;">{{ action_result.message }}</div>
+  {% if action_result and action_name in ('key_save', 'key_remove', 'application_brain') and action_result.message %}
+    {{ result_banner('ok' if action_result.ok else 'bad', action_result.message, action_result.details if not action_result.ok else None) }}
+  {% endif %}
+  {% if action_result and action_name == 'claude_terminal' %}
+    {{ result_banner('ok' if action_result.ok else 'bad',
+                     'Terminal opened — sign in to Claude there; JobApply tests the connection by itself.' if action_result.ok else 'Could not open Terminal.',
+                     None) }}
   {% endif %}
 
-  {# BRAIN-003 Stage 3b (S4): the ONE stored entry — key_hints holds at most one #}
-  {% set entries = key_hints.items() | list %}
-  {% set pid = entries[0][0] if entries else none %}
-  {% set hint = entries[0][1] if entries else none %}
-  {% if pid %}
-    {% set meta = key_providers.get(pid) or {} %}
-    <div class="field">
-      <label>{{ meta.label }} — key set <code>••••{{ hint.last4 }}</code> ({{ hint.length }} chars, added {{ hint.added_at }})</label>
-      {% set t = key_tests.get(pid) %}
-      {% if t and t.ok and t.real_call %}
-        {# the platform the real call answered on, named the way the save flash names it #}
-        {% set platform = '' %}
-        {% if t.model.startswith('zai-coding-cn/') %}
-          {% set platform = 'Coding Plan, China platform' %}
-        {% elif t.model.startswith('zai/') %}
-          {% set platform = 'Coding Plan, international platform' %}
-        {% elif pid == 'openrouter' %}
-          {% set platform = 'OpenRouter' %}
-        {% elif pid == 'codex' %}
-          {% set platform = 'OpenAI' %}
-        {% endif %}
-        <p class="note">Tested {{ t.at }} with {{ t.model }}{% if platform %} ({{ platform }}){% endif %}.</p>
+  {# autocomplete="off" + data-in-use: a browser re-checks radios on a Back/bfcache
+     restore no matter what the server sent — the pageshow handler in the page's
+     script re-derives every radio AND the .selected class from data-in-use (the
+     server-rendered AI in use), so radio and blue highlight can never disagree. #}
+  <form method="post" action="{{ url_for('connections_application_brain') }}" id="ai-form"
+        autocomplete="off" data-in-use="{{ intel_in_use or '' }}">
+    <fieldset class="mode-field conn-prov-field">
+      <legend>Provider</legend>
+      <div class="prov-list">
+        {% for p in ai_providers %}
+        <label class="prov-option{{ ' selected' if p.id == intel_in_use }}{{ ' viewing' if intel_viewing and p.id == intel_selected }}">
+          <input type="radio" name="brain" value="{{ p.id }}"
+                 data-available="{{ '1' if p.available else '0' }}"
+                 data-model="{{ p.model_value }}"
+                 {{ 'checked' if p.id == intel_in_use }}>
+          {% if p.logo %}<img class="{{ p.logo_class }}" src="{{ url_for('static', path='logos/' ~ p.logo) }}?v={{ static_version }}" alt="" width="18" height="18">{% endif %}
+          <span class="prov-name">{{ p.label }}</span>
+          <span class="prov-status">
+            {% if p.connected %}
+            <span class="prov-status-main"><span class="prov-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Connected</span>
+            <span class="prov-status-how">{{ p.how }}</span>
+            <span class="vh">Done</span>
+            {% else %}
+            <span class="prov-status-none">Not connected</span>
+            <span class="vh">Not done</span>
+            {% endif %}
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    {# The model — chosen HERE, nowhere else (owner answer 3). A curated list where
+       the app knows one (the recommended row marked, preselected when nothing is
+       saved; Z.ai shows only model names — the platform is picked by the probe and
+       never shown), a text field with an example where it doesn't (OpenRouter). A
+       model change posts back and is tested automatically before it saves. #}
+    <div class="field conn-model">
+      <label for="ai-model">Model</label>
+      {% if intel.choices %}
+      <select id="ai-model" name="model">
+        {% for m in intel.choices %}
+        <option value="{{ m.value }}" {{ 'selected' if m.value == intel.model_value }}>{{ m.label }}{% if m.recommended %} (recommended){% endif %}</option>
+        {% endfor %}
+      </select>
       {% else %}
-        <p class="note">Not verified with a real call yet — change the key to test it.</p>
-      {% endif %}
-      {% if change_provider == pid %}
-        {# BRAIN-003 (A9): Change clicked (or a failed change redirected here) — the
-           tested-on-save input is revealed; Disconnect stays so the connection can
-           be dropped without typing anything #}
-        <div class="actions-row">
-          <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
-            <input type="hidden" name="provider" value="{{ pid }}">
-            <input type="password" name="key" autocomplete="off" class="key-input"
-                   placeholder="New key (tested on save)">
-            <button type="submit" class="btn small secondary">Save</button>
-          </form>
-          <form method="post" action="{{ url_for('connections_keys_remove') }}">
-            <input type="hidden" name="provider" value="{{ pid }}">
-            <button type="submit" class="btn small ghost">Disconnect</button>
-          </form>
-        </div>
-      {% else %}
-        {# a stored key shows hints only — no input until Change is clicked #}
-        <div class="actions-row">
-          <a class="btn small secondary" href="{{ url_for('connections') }}?change={{ pid }}#intelligence">Change</a>
-          <form method="post" action="{{ url_for('connections_keys_remove') }}">
-            <input type="hidden" name="provider" value="{{ pid }}">
-            <button type="submit" class="btn small ghost">Disconnect</button>
-          </form>
-        </div>
+      <input type="text" id="ai-model" name="model" value="{{ intel.model_value }}"
+             placeholder="openrouter/z-ai/glm-5.3-flash" autocomplete="off" spellcheck="false">
       {% endif %}
     </div>
-  {% elif claude_ready %}
-    {# BRAIN-003 Stage 3b (S4): Claude is the one connection — no key inputs at all #}
-    <p class="note">Another AI is connected. Disconnect it to add a key.</p>
+    {# The provider whose model field this is — the server uses it to tell a model
+       change from a provider switch (a switch must never post the old provider's
+       model; bug G, owner screenshot 2026-12-10). #}
+    <input type="hidden" name="model_provider" value="{{ intel.id }}">
+    <noscript><div class="actions-row"><button type="submit" class="btn small secondary">Save</button></div></noscript>
+  </form>
+
+  {# The spinner shown while a connect/model/switch test runs (the page's JS reveals
+     it on submit — the POST answers when the test ends; one at a time, the server
+     serializes the probes). #}
+  <p class="conn-testing" id="conn-testing" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="conn-testing-text" aria-live="polite">Testing…</span>
+  </p>
+
+  <hr class="section-divider">
+
+  {# The selected provider's way(s) to connect — the owner's design C/D:
+     connected -> ONE "Connected with …" line + Edit; not connected -> the connect
+     options side by side ("Add an API key" for every provider, "Log in with your
+     account" only for Claude). Connecting = save + ONE automatic test; pass ->
+     connected and it becomes the AI in use; fail -> not saved, plain error.
+     While a provider is only VIEWED (not the AI in use) the heading names it. #}
+  {% if intel_viewing %}
+  <h3 class="conn-viewing-head">{{ 'Connect ' ~ intel.label if not intel.connected else intel.label }}</h3>
+  {% endif %}
+  {% if intel.connected and not edit_mode %}
+  <div class="actions-row conn-connected-row">
+    <span class="conn-connected-line">{{ 'Connected with API key' if intel.how == 'with API key' else 'Connected with your Claude account' }}</span>
+    <a class="btn small ghost" href="{{ url_for('connections') }}?provider={{ intel.id }}&amp;edit=1#intelligence">Edit</a>
+  </div>
   {% else %}
-    <p class="note">A key also runs applications through pi.</p>
-    {% for pid, meta in key_providers.items() %}
-      {% set test = key_tests.get(pid) %}
-      {% if not loop.first %}<hr class="section-divider">{% endif %}
-      <div class="field">
-        <label>{{ meta.label }}</label>
-        <p class="note">{{ meta.blurb }}</p>
-        {% if test %}<p class="note">Last test: {{ '✓ worked' if test.ok else '✗ failed' }} · {{ test.at }}</p>{% endif %}
-        <div class="actions-row">
-          <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
-            <input type="hidden" name="provider" value="{{ pid }}">
-            <input type="password" name="key" autocomplete="off" class="key-input"
-                   placeholder="Add your {{ meta.label.split(' ')[0] | lower }} key (tested on save)">
-            <button type="submit" class="btn small secondary">Save</button>
-          </form>
-        </div>
-      </div>
-    {% endfor %}
+  {% set key_pid = intel.key_provider %}
+  {% if edit_mode %}
+  <p class="note conn-edit-note">Change the key, remove it{% if intel.id == 'claude' %}, or switch how Claude connects{% endif %} — every change is tested before it saves.</p>
+  {% endif %}
+
+  {% if intel.id == 'claude' and not claude_cli %}
+    <div class="banner warn">
+      <strong>The Claude CLI isn't installed yet.</strong> Install it, then log in:
+      <pre class="log">curl -fsSL https://claude.ai/install.sh | bash</pre>
+    </div>
+  {% endif %}
+
+  {% if intel.id == 'claude' and claude_cli and not intel.connected %}
+  <div class="actions-row conn-connect-options">
+    <form method="post" action="{{ url_for('connections_claude_terminal') }}" class="conn-connect-option">
+      <button type="submit" class="btn secondary">Log in with your account</button>
+    </form>
+    <p class="note conn-connect-note">Opens a Terminal window with your own Claude account — JobApply never sees the password. It tests the connection by itself afterwards.</p>
+  </div>
+  <p class="note conn-or">or</p>
+  {% elif intel.id == 'claude' and intel.connected and edit_mode and intel.method == 'api_key' %}
+  <div class="actions-row conn-connect-options">
+    <form method="post" action="{{ url_for('connections_claude_terminal') }}" class="conn-connect-option">
+      <button type="submit" class="btn secondary">Log in with my account instead</button>
+    </form>
+    <p class="note conn-connect-note">Switches Claude to your account login — the key stops being used.</p>
+  </div>
+  <p class="note conn-or">or</p>
+  {% endif %}
+
+  {% if edit_mode and intel.id != 'claude' or edit_mode and intel.id == 'claude' and intel.method == 'api_key' %}
+  <div class="field conn-key-field">
+    <label for="key-input">Change the API key</label>
+    <div class="actions-row">
+      <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
+        <input type="hidden" name="provider" value="{{ key_pid }}">
+        <input type="password" id="key-input" name="key" autocomplete="off" class="key-input"
+               placeholder="Your {{ intel.label }} API key" aria-label="{{ intel.label }} API key">
+        <button type="submit" class="btn small secondary">Save</button>
+      </form>
+      {% if edit_mode and intel.has_key %}
+      <form method="post" action="{{ url_for('connections_keys_remove') }}">
+        <input type="hidden" name="provider" value="{{ key_pid }}">
+        <button type="submit" class="btn small ghost" aria-label="Remove the {{ intel.label }} API key">Remove key</button>
+      </form>
+      {% endif %}
+    </div>
+    <p class="note">The new key is tested with one real call as it saves — a key that fails is not kept.</p>
+  </div>
+  {% elif not intel.connected %}
+  <div class="field conn-key-field">
+    <label for="key-input">Add an API key</label>
+    <div class="actions-row">
+      <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
+        <input type="hidden" name="provider" value="{{ key_pid }}">
+        <input type="password" id="key-input" name="key" autocomplete="off" class="key-input"
+               placeholder="Your {{ intel.label }} API key" aria-label="{{ intel.label }} API key">
+        <button type="submit" class="btn small secondary">Save</button>
+      </form>
+    </div>
+    <p class="note">The key is tested with one real call as it saves — a key that fails is not kept.</p>
+  </div>
+  {% elif intel.id == 'claude' and edit_mode %}
+  <div class="field conn-key-field">
+    <label for="key-input">Use an API key instead</label>
+    <div class="actions-row">
+      <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
+        <input type="hidden" name="provider" value="{{ key_pid }}">
+        <input type="password" id="key-input" name="key" autocomplete="off" class="key-input"
+               placeholder="Your Anthropic API key" aria-label="{{ intel.label }} API key">
+        <button type="submit" class="btn small secondary">Save</button>
+      </form>
+    </div>
+    <p class="note">Switches Claude to the key — tested with one real call as it saves; only the key is used from then on.</p>
+  </div>
+  {% endif %}
+
+  {% if edit_mode %}
+  <div class="actions-row conn-edit-row">
+    <a class="btn small ghost" href="{{ url_for('connections') }}?provider={{ intel.id }}#intelligence">Cancel</a>
+  </div>
+  {% endif %}
+  {% endif %}
+
+  {# SYSCHECK-001: the probe-tools verdict stored with this provider's connection —
+     written only right after its real call answered, never re-run on app open. A
+     failed verdict does not undo the connection; it shows red here and on Home. #}
+  {% if sel_tools_text %}
+    {% if sel_tools_ok %}
+    <p class="note">AI sees the tools: {{ sel_tools_text }}.</p>
+    {% else %}
+    <p class="note bad">AI can't see the tools: {{ sel_tools_text }}.</p>
+    {% endif %}
+  {% endif %}
+
+  {# The login waiter's answer — the ONE background flow. While it waits, the title
+     row shows the spinner and the page's poller follows; when it ends, the record
+     lands here (plain line; raw text only in Details). #}
+  {% if connection_test and connection_test.line %}
+    {% if connection_test.ok %}
+    {{ result_banner('ok', connection_test.line, None, cls='conn-test-result') }}
+    {% elif connection_test.status == 'not_connected' %}
+    {{ result_banner('warn', connection_test.line, connection_test.details, cls='conn-test-result') }}
+    {% else %}
+    {{ result_banner('bad', connection_test.line, connection_test.details, cls='conn-test-result') }}
+    {% endif %}
   {% endif %}
 </div>
+
+{# 3.3 AI usage — a period switch and three compact stats, totalled by SQL from the
+   user's applications.db (table ai_usage; history survives trace cleanup). #}
+<div class="card" id="usage">
+  <div class="card-head">
+    <h2>AI usage</h2>
+    <nav class="usage-tabs" aria-label="AI usage period">
+      {% for pid, plabel in (('day', 'Last day'), ('week', 'Last week'), ('month', 'Last month')) %}
+      <a href="{{ url_for('connections') }}?usage={{ pid }}#usage" aria-pressed="{{ 'true' if usage_period == pid else 'false' }}">{{ plabel }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+  <div class="usage-stats">
+    <div>
+      <p class="stat">{{ fmt_tokens(usage.total) }}</p>
+      <p class="stat-sub">tokens</p>
+    </div>
+    <div>
+      <p class="stat">{{ usage.runs }}</p>
+      <p class="stat-sub">run{{ '' if usage.runs == 1 else 's' }}</p>
+    </div>
+    <div>
+      <p class="stat">${{ '%.2f' % usage.cost_usd }}</p>
+      <p class="stat-sub">API-equivalent cost<span class="info" tabindex="0">ⓘ<span class="tip">Your runs are covered by your AI subscription — this is what the same tokens would cost on the API, a comparison number, not a bill.</span></span></p>
+    </div>
+  </div>
+  {% if usage.runs == 0 %}
+  <p class="note usage-empty">No AI runs recorded yet.</p>
+  {% else %}
+  {# The two breakdowns (owner design H) — the row-list rhythm, compact: each row
+     one provider / part with its tokens, cost and its % of the period's total
+     cost (100% when only one). No chart library. #}
+  {% if usage.providers %}
+  <div class="usage-split">
+    <div class="usage-split-head">
+      <p class="usage-split-title">By provider</p>
+      <p class="usage-split-total">${{ '%.2f' % usage.cost_usd }} total</p>
+    </div>
+    <div class="usage-split-list" style="--cols: minmax(110px, 1.4fr) minmax(72px, 1fr) 84px 58px;">
+      <div class="usage-split-row usage-split-cols">
+        <span>Provider</span><span>Tokens</span><span>Cost</span><span>Share</span>
+      </div>
+      {% for p in usage.providers %}
+      <div class="usage-split-row">
+        <span class="usage-split-name">{{ p.label }}</span>
+        <span>{{ fmt_tokens(p.tokens) }}</span>
+        <span>${{ '%.2f' % p.cost }}</span>
+        <span class="usage-split-pct">{{ p.pct }}%</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+  {% if usage.parts %}
+  <div class="usage-split">
+    <p class="usage-split-title">By part</p>
+    <div class="usage-split-list" style="--cols: minmax(110px, 1.4fr) minmax(72px, 1fr) 84px 58px;">
+      <div class="usage-split-row usage-split-cols">
+        <span>Part</span><span>Tokens</span><span>Cost</span><span>Share</span>
+      </div>
+      {% for part in usage.parts %}
+      <div class="usage-split-row">
+        <span class="usage-split-name">{{ part.label }}</span>
+        <span>{{ fmt_tokens(part.tokens) }}</span>
+        <span>${{ '%.2f' % part.cost }}</span>
+        <span class="usage-split-pct">{{ part.pct }}%</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+  {% endif %}
+</div>
+</div><!-- /card-grid conn-grid -->
+{% endblock %}
+
+{% block scripts %}
+<script>
+// The Intelligence card's provider form. BLUE = the AI in use, always: the server
+// renders .selected + the checked radio from the SAVED brain (?provider= browsing
+// never moves them), and the pageshow handler re-derives both from the form's
+// data-in-use — a browser's Back/bfcache form restore re-checks whatever radio was
+// touched last, and this is what keeps radio and highlight together. Picking a
+// provider that CAN run now posts at once (BRAIN-003: tested before it saves — the
+// posted model belongs to THAT provider via model_provider/data-model, never the
+// previously rendered one). Picking one that can't (no key / Claude not logged in)
+// only OPENS that provider's connect section — navigated with location.replace so
+// browsing never piles up history entries. Changing the model posts at once.
+// Without JS the noscript Save button posts the same form.
+(function () {
+  var form = document.getElementById('ai-form');
+  if (!form) return;
+  var card = document.getElementById('intelligence');
+  var inUse = form.getAttribute('data-in-use') || '';
+
+  // Radio + .selected follow the server-rendered AI in use — on EVERY pageshow
+  // (first load and bfcache restores alike), so a restored form state can never
+  // disagree with the blue row.
+  function syncToInUse() {
+    var radios = form.querySelectorAll('input[name="brain"]');
+    for (var i = 0; i < radios.length; i++) {
+      var r = radios[i];
+      var isUse = r.value === inUse;
+      if (r.checked !== isUse) { r.checked = isUse; }
+      var row = r.closest('.prov-option');
+      if (row) { row.classList.toggle('selected', isUse); }
+    }
+  }
+  window.addEventListener('pageshow', syncToInUse);
+
+  // The provider a POST will test: the radio just clicked (a switch), else the
+  // browsed provider whose section is rendered (the model_provider hidden field
+  // names it — a key save or model change tests THAT one, not the blue row).
+  var picked = null;
+
+  // While a POST runs: the card's shared spinner + "Testing <provider>…" and the
+  // form buttons disabled (one test at a time — the server serializes the probes).
+  function revealTesting() {
+    var line = document.getElementById('conn-testing');
+    if (!line) return;
+    var mp = form.querySelector('input[name="model_provider"]');
+    var id = picked || (mp ? mp.value : '');
+    var radio = id && card && card.querySelector('input[name="brain"][value="' + id + '"]');
+    var name = radio && radio.closest('.prov-option').querySelector('.prov-name');
+    var who = (name && name.textContent.trim()) || 'the connection';
+    document.getElementById('conn-testing-text').textContent = 'Testing ' + who + '…';
+    line.hidden = false;
+    var forms = card.querySelectorAll('form');
+    for (var i = 0; i < forms.length; i++) {
+      var buttons = forms[i].querySelectorAll('button');
+      for (var j = 0; j < buttons.length; j++) { buttons[j].disabled = true; }
+    }
+  }
+
+  form.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t && t.name === 'brain') {
+      if (t.getAttribute('data-available') !== '1') {
+        picked = null;
+        window.location.replace('{{ url_for("connections") }}?provider=' +
+          encodeURIComponent(t.value) + '#intelligence');
+        return;
+      }
+      picked = t.value;
+    } else {
+      picked = null;
+    }
+    revealTesting();
+    form.submit();  // no submit event fires on .submit() — reveal above
+  });
+  // The card's button forms (key save / Edit / Claude login) DO fire submit —
+  // they test the browsed provider, so picked stays null and the label follows
+  // model_provider.
+  if (card) {
+    card.addEventListener('submit', function () { revealTesting(); });
+  }
+})();
+</script>
+<script>
+// The Claude login waiter's poller — the Gmail/writer-test pattern: polls
+// /connections/test/status every 3 s ONLY while the waiter runs, then reloads so
+// the server-rendered spinner, banner and statuses show.
+(function () {
+  var side = document.getElementById('intel-side');
+  if (!side || side.getAttribute('data-running') !== '1') { return; }
+  function poll() {
+    fetch('{{ url_for("connections_test_status") }}', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.running) { setTimeout(poll, 3000); }
+        else { window.location.reload(); }
+      })
+      .catch(function () { setTimeout(poll, 4000); });
+  }
+  poll();
+})();
+</script>
 {% endblock %}

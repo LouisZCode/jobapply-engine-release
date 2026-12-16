@@ -93,8 +93,8 @@ print(j[0]['id'] if j else '')" 2>/dev/null)
 
 # STEP 4 — run the routine headless with stream-json (claude writes the NDJSON directly)
 echo "[4] start routine (stream-json) -> $(basename "$NDJSON")"
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-"$HOME/.local/bin/claude" -p "Run the LinkedIn auto-apply routine exactly per CLAUDE.md in this directory. This is an OBSERVED run: read run_config.txt fresh and obey MODE, MAX_APPLIES_PER_RUN, DAILY_APPLY_CAP, and RUN_WINDOW_LOCAL. Briefly narrate each decision as you go (which card, the gate verdict, why apply/skip) so a watcher can follow. Record successes in applications.db." \
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+"$HOME/.local/bin/claude" -p "Run the LinkedIn auto-apply routine exactly per CLAUDE.md in this directory. This is an OBSERVED run: read run_config.txt fresh and obey MODE, MAX_APPLIES_PER_RUN and DAILY_APPLY_CAP. Briefly narrate each decision as you go (which card, the gate verdict, why apply/skip) so a watcher can follow. Record successes in applications.db." \
   --model claude-sonnet-5 \
   --output-format stream-json --verbose --dangerously-skip-permissions \
   </dev/null >"$NDJSON" 2>"$ERR" &

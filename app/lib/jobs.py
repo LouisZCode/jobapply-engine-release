@@ -2,19 +2,36 @@
 
 Every long-running background process this app kicks off lives here, in one place —
 same discipline as actions.py for subprocess/system calls. Four job kinds exist:
-"answer_bank" (writes qa_bank.md from profile.yaml + pasted background text),
-"cv_generate" (runs the cv-builder skill to produce a CV PDF), "cv_extract" (reads an
-uploaded CV PDF and writes a small facts-only YAML the Profile page pre-fills empty
+"answer_bank" (writes qa_bank.md from profile.yaml + the background source),
+"cv_generate" (runs the cv-builder skill to produce a CV PDF — ONEAI-001 step 3
+holds: the AI CV build moves onto the saved AI with CV-001, so no page offers it
+today; the function stays), "cv_extract" (reads an
+uploaded CV PDF and writes a small facts-only YAML the About you page pre-fills empty
 fields from — see start_cv_extract_job below; the actual parsing/pre-fill of that output
 lives in profile_io.py and server.py, not here, since this module deliberately knows
 nothing about profile.yaml's on-disk shape beyond the flat key list it imports for the
-prompt), and "test_run" (the Home page's one-off rehearsal button — see
+prompt), "cv_import" (CV-001 Phase B: reads an UPLOADED CV PDF — one without a
+<stem>.cv.json sidecar — into CV data with the saved AI, so the CV editor can open it;
+the harvest that writes the sidecar + draft lives in server.py), "cv_sync"
+(CVSYNC-001: compares a just-saved CV with the profile + answer bank and proposes
+updates the user accepts one by one — see start_cv_sync_job below), and "test_run" (the Home page's one-off rehearsal button — see
 start_test_run_job below; it launches run_scheduled.sh itself rather than a `claude -p`
 prompt, so it's the one job kind that passes _start() an explicit argv/env instead of a
-prompt). The first three are started the same way: build a prompt, hand it to `claude -p`
-(see _claude_argv below for the exact flags), and let it run in the background,
-unattended, exactly like the other headless workers in claude_applicator/ (apply_one.sh,
-run_mail_agent.sh) already do for their own non-interactive runs.
+prompt).
+
+ONEAI-001 steps 2–3 (owner, 2026-12-10): cv_extract and answer_bank do NOT run a
+claude agent — they run with the user’s ONE saved AI through
+`bash claude_applicator/worker_lib.sh text` (tool-less: the prompt rides on STDIN,
+the plain reply is ALL of stdout; rc 0 answered / 65 failed / 64 refused). The app
+reads the PDF text locally first (pypdf — the key-brain path’s reader) and sends PDF
+text + instructions on stdin; the REPLY is the YAML / the answer-bank markdown, which
+the app validates and writes itself. Both jobs run in a daemon thread (the same
+thread-job flow the pages already poll: brain set, pid None, resolved by
+status()/poll_api_jobs) and the call’s token usage lands in the usage ledger
+(worker_lib appends one line to output/text_usage.ndjson tagged
+WORKER_LIB_TEXT_PART=profile, which lib/usage.py maps to "Profile & CV"). The
+claude-agent paths (_claude_argv through _start) remain only for cv_generate and
+test_run.
 
 `claude -p` jobs run with `--output-format stream-json --verbose`, the same trace format
 claude_applicator/run_scheduled.sh already uses for its workers. The raw event stream is
@@ -41,22 +58,30 @@ Job state lives in two places on purpose:
     alive, and resolves to "unknown" (neither ok nor failed — we have no exit code for a
     job we didn't spawn ourselves in this process) if it isn't.
 
-APP_TEST=1 short-circuits the real spawn — `claude -p` for three job kinds, run_scheduled.sh
-(and everything it would in turn spawn) for test_run — same pattern as actions.py's `_stub`
-elsewhere in this app: nothing is invoked, a canned plain-text log is written instead and
-the job is marked done immediately, so the rest of the Documents-page flow (start -> poll ->
-show result -> save) is fully testable without spending a real call. The answer-bank job
-additionally gets a canned markdown document appended to its log, so the UI's "show the
-generated result" step has something real to render in tests.
+APP_TEST=1 short-circuits the real spawn — the claude-agent jobs, the two Profile text
+jobs and run_scheduled.sh (and everything it would in turn spawn) — same pattern as
+actions.py's `_stub` elsewhere in this app: nothing is invoked, a canned plain-text log
+is written instead and the job is marked done immediately, so the whole start -> poll ->
+show result -> save flow is fully testable without spending a real call (the answer-bank
+job gets a canned markdown document appended to its log and cv_extract gets the canned
+extraction YAML, so the UI's "show the generated result" step has something real to
+render in tests). The one exception is the test-only env override JOBAPPLY_WORKER_LIB:
+when it names a script, the text jobs' REAL thread runs against THAT script (a fake
+worker_lib the tests point at), so the tests can prove the call contract — prompt on
+stdin, the saved-AI env, the reply validated and written — with no AI called at all.
 """
+import datetime
 import json
 import os
 import re
 import signal
 import subprocess
+import sys
+import threading
 import time
+import unicodedata
 
-from . import actions, activity, llm, paths, profile_io, state
+from . import actions, activity, cv_data, cv_sync, friendly, llm, paths, profile_io, state, usage
 
 # Only valid within this process — reset on every server restart. status()/is_running()
 # never trust this alone; they fall back to the persisted pid when it's empty.
@@ -65,6 +90,23 @@ _HANDLE = {"proc": None, "name": None}
 ANSWER_BANK_TIMEOUT_S = 600   # 10 minutes — a single non-interactive text-generation call.
 CV_GENERATE_TIMEOUT_S = 900   # 15 minutes — a real agentic run (skill read, HTML draft, PDF render).
 CV_EXTRACT_TIMEOUT_S = 600    # 10 minutes — read one PDF, write one small YAML file.
+CV_IMPORT_TIMEOUT_S = 600     # 10 minutes — read one PDF, answer with one JSON object.
+CV_IMPORT_MAX_CHARS = 20000   # the CV text sent to the AI is capped at ~20 000 chars.
+
+# CV-001 Phase C: "Ask the AI to change something" — the editor's ask turns the
+# current CV + one instruction into a full updated CV (one JSON object), which the
+# APP diffs into an accept/reject list (cv_data.diff). Grounding sources are read
+# locally (profile facts + the answer bank) before any AI is called.
+CV_CHANGE_TIMEOUT_S = 600     # 10 minutes — one change ask, one JSON object back.
+CV_CHANGE_BANK_MAX_CHARS = 15000  # the answer bank's cap in the ask prompt.
+
+# CVSYNC-001: "You changed your CV. Update your profile and answers so they
+# match?" — ONE comparison job over the saved CV + the screened profile fields
+# + the answer bank; the reply is ONE bare JSON ARRAY of proposals that the
+# APP validates (cv_sync.clean_proposals) before the review page ever shows
+# them. Same text-job machinery as cv_change; no new provider code.
+CV_SYNC_TIMEOUT_S = 600       # 10 minutes — one comparison, one JSON array back.
+CV_SYNC_BANK_MAX_CHARS = 15000  # the answer bank's cap in the sync prompt.
 
 # Server boot time: an API-brain (thread) job whose started_at is OLDER than this
 # process cannot have a live thread — the app restarted mid-job (2026-11-08: a
@@ -78,6 +120,9 @@ TEST_RUN_TIMEOUT_S = 3600     # 60 minutes — a real prepare run browses Linked
 # pace and jumps to 100% when the job actually ends, so a slow run never "finishes" early.
 ESTIMATED_S = {
     "cv_extract": 90,
+    "cv_import": 90,
+    "cv_change": 90,
+    "cv_sync": 90,
     "answer_bank": 180,
     "cv_generate": 600,
     "test_run": 900,
@@ -86,6 +131,9 @@ ESTIMATED_S = {
 # Human labels for the single shared job panel (templates/_job_panel.html).
 JOB_LABELS = {
     "cv_extract": "Reading your CV",
+    "cv_import": "Reading your CV",
+    "cv_change": "Asking the AI to change your CV",
+    "cv_sync": "Syncing your profile with your CV",
     "answer_bank": "Writing your answer bank",
     "cv_generate": "Building your CV",
     "test_run": "Test run",
@@ -183,6 +231,97 @@ portfolio_projects:
     desc: "A small open-source CLI that diffs two JSON API responses and highlights schema drift."
 """
 
+# CV-001 Phase B: the canned cv_import reply for APP_TEST runs (no JOBAPPLY_WORKER_LIB)
+# — one bare JSON object in exactly the subset cv_data.validate() keeps, written to
+# paths.CV_IMPORT_OUTPUT_JSON by start_cv_import_job the way the real thread writes a
+# real reply, so the whole import -> harvest -> editor flow runs with no AI called.
+CANNED_CV_IMPORT_JSON = """{
+  "basics": {
+    "name": "Maria Musterfrau",
+    "label": "Senior Backend Engineer",
+    "email": "maria.musterfrau@example.com",
+    "phone": "+49 30 1234567",
+    "location": {"city": "Berlin", "countryCode": "Germany"},
+    "summary": "5 years of backend and data-pipeline engineering in B2B SaaS."
+  },
+  "work": [
+    {
+      "name": "Beispiel GmbH",
+      "position": "Senior Backend Engineer",
+      "location": "Berlin",
+      "startDate": "2022",
+      "endDate": "present",
+      "highlights": [
+        "Rewrote the monthly billing-reconciliation job as an idempotent, checkpointed pipeline, cutting the run from 6 hours to 40 minutes."
+      ]
+    },
+    {"name": "Muster & Co"}
+  ],
+  "skills": [
+    {"keywords": ["Python", "PostgreSQL", "Docker"]}
+  ],
+  "education": [
+    {"institution": "Musterstadt Technical University", "area": "BSc Computer Science", "endDate": "2015-2018"}
+  ],
+  "languages": [
+    {"language": "German", "fluency": "native"},
+    {"language": "English", "fluency": "C1"}
+  ]
+}
+"""
+
+# CV-001 Phase C: the canned cv_change reply for APP_TEST runs (no
+# JOBAPPLY_WORKER_LIB) — the parsed {"cv", "note"} object written straight to
+# paths.CV_CHANGE_OUTPUT_JSON by start_cv_change_job the way the real thread writes
+# a real reply (the Phase B lesson: a canned reply is an OUTPUT FILE, never only in
+# the log), so the whole ask -> review -> apply flow runs with no AI called.
+CANNED_CV_CHANGE_OUTPUT = {
+    "cv": {
+        "basics": {
+            "name": "Maria Musterfrau",
+            "label": "Senior Backend Engineer",
+            "email": "maria.musterfrau@example.com",
+            "phone": "+49 30 1234567",
+            "location": {"city": "Berlin", "countryCode": "Germany"},
+            "summary": "5 years of backend and data-pipeline engineering in B2B SaaS.",
+        },
+        "work": [
+            {
+                "name": "Beispiel GmbH",
+                "position": "Senior Backend Engineer",
+                "location": "Berlin",
+                "startDate": "2022",
+                "endDate": "present",
+                "highlights": [
+                    "Rewrote the monthly billing-reconciliation job as an idempotent, "
+                    "checkpointed pipeline, cutting the run from 6 hours to 40 minutes.",
+                ],
+            },
+        ],
+        "skills": [{"keywords": ["Python", "PostgreSQL", "Docker"]}],
+        "languages": [{"language": "German", "fluency": "native"}],
+    },
+    "note": "",
+}
+
+# CVSYNC-001: the canned cv_sync reply for APP_TEST runs (no JOBAPPLY_WORKER_LIB)
+# — the parsed proposals written to paths.CV_SYNC_OUTPUT_JSON by
+# start_cv_sync_job the way the real thread writes a real reply, so the whole
+# pop-up -> job -> review -> apply flow runs with no AI called. The qa_bank row
+# needs a saved answer bank to survive validation; the profile row matches an
+# empty profile (missing field reads as "").
+CANNED_CV_SYNC_PROPOSALS = {
+    "proposals": [
+        {"file": "profile", "where": "screening.notice_period",
+         "old": "", "new": "4 weeks",
+         "why": "The CV's current role states a 4-week notice period."},
+        {"file": "qa_bank", "where": "2. Employers",
+         "old": "Title: Senior Backend Engineer",
+         "new": "Title: Lead Backend Engineer",
+         "why": "The CV's current role is Lead Backend Engineer."},
+    ],
+}
+
 def _cv_generate_prompt():
     # MULTI-002b: name the ACTIVE user's files absolutely — the job's claude runs from
     # the repo root, where those paths are per-user symlinks only once
@@ -277,6 +416,20 @@ def _describe_tool(name, inp):
     return "Using {}".format(name)
 
 
+# ERRORS-001: the CLI's result subtypes in the words a page shows (the raw id
+# like "error_max_turns" never does) — used by trace_summary and _finish.
+_SUBTYPE_WORDS = {
+    "success": "success",
+    "error_max_turns": "it reached its step limit",
+    "error_during_execution": "something failed while it was working",
+    "refusal": "the AI declined to continue",
+}
+
+
+def _subtype_word(subtype):
+    return _SUBTYPE_WORDS.get(subtype or "", "an error")
+
+
 def trace_summary(path):
     """Reads a stream-json trace once, front to back. Returns
     {lines: [progress lines], result: final text or None, usage: dict or None,
@@ -300,7 +453,7 @@ def trace_summary(path):
             cost = ev.get("total_cost_usd")
             usage = normalize_usage(ev.get("usage"))
             if ev.get("is_error") and not result_text:
-                result_text = "The run ended with an error ({}).".format(subtype or "unknown")
+                result_text = "The run ended with an error ({}).".format(_subtype_word(subtype))
     return {"lines": lines, "result": result_text, "usage": usage, "cost_usd": cost, "subtype": subtype}
 
 
@@ -359,6 +512,125 @@ def current_job():
     return state.load_state().get("job")
 
 
+def _last_failed_line(job):
+    """LOG-001: a failed job's own last word — the last FAILED line in its log
+    (the worker writes exactly one per failure), else "". Never a random tail
+    line: a SUCCESSFUL call's log ends in DONE, and quoting that tail as a
+    reason is how a restart case once logged "DONE [DONE]" (TL-045 follow-up).
+    When there is no FAILED line the reason falls back to the job's error, then
+    the event's own words (_EVENT_OWN_WORDS). Never raises; a missing/unreadable
+    log just means no reason."""
+    try:
+        tail = _tail(job.get("log_path"), 12) or ""
+        lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+    except Exception:
+        return ""
+    for line in reversed(lines):
+        if "FAILED" in line.upper():
+            return line
+    return ""
+
+
+# TL-045 follow-up: when a failure carries no note and its log has no FAILED
+# line, the reason is the EVENT's own words — plain words for the log's reason
+# field, never a quoted tail line (which is how "DONE [DONE]" happened).
+_EVENT_OWN_WORDS = {
+    "app_restarted": "the app restarted while the job ran",
+    "timeout": "the job ran past its time cap",
+    "finished": "the run ended with a failure exit code",
+}
+
+
+def _log_ends_done(log_path):
+    """True when the job's own log's LAST non-empty line is exactly DONE — the
+    shape the cv_extract / cv_import / cv_change threads leave behind when the
+    answer was validated AND the output file written (DONE is written only
+    AFTER the file). Only the app-restart rescue reads this (plain thread-job
+    logs; a trace log is never a thread job's). Never raises."""
+    if not log_path or _is_trace(log_path):
+        return False
+    try:
+        tail = _tail(log_path, 12) or ""
+        lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+    except Exception:
+        return False
+    return bool(lines) and lines[-1] == "DONE"
+
+
+def _text_usage_since(started_at):
+    """Owner P1 (2026-12-12), AI speed: the usage record THIS text job's call
+    left. worker_lib appends one JSON line per call to
+    <data root>/output/text_usage.ndjson (`at` = the call's end, local ISO —
+    lexicographically sortable), so the job's own record is the LAST one whose
+    `at` is at/after the job's start; earlier lines belong to earlier calls.
+    Tolerates everything: no file, no matching record, a broken line — the job
+    just carries no tokens on its finish line, never a failure. Returns the
+    {input, output} token counts, or {} when nothing was found."""
+    if not started_at:
+        return {}
+    try:
+        start_iso = datetime.datetime.fromtimestamp(started_at).strftime(
+            "%Y-%m-%dT%H:%M:%S")
+        match = {}
+        for _source, record in usage._text_usage_records():
+            at = str(record.get("at") or "")
+            if at >= start_iso:
+                match = {"input": record.get("input"),
+                         "output": record.get("output")}
+        return match
+    except Exception:
+        return {}
+
+
+def _token_event_fields(job, ended_at=None, token_counts=None):
+    """Owner P1: the tokens_in / tokens_out / tok_per_s fields of ONE AI text
+    job's finish log line (tok_per_s = tokens_out / seconds, rounded). An empty
+    token_counts (the tolerated no-usage case) means no fields at all."""
+    counts = token_counts or {}
+    tokens_in = counts.get("input") or 0
+    tokens_out = counts.get("output") or 0
+    if not tokens_in and not tokens_out:
+        return {}
+    ended = ended_at or time.time()
+    fields = {"tokens_in": int(tokens_in), "tokens_out": int(tokens_out)}
+    secs = ended - job.get("started_at", ended)
+    if fields["tokens_out"] and secs > 0:
+        fields["tok_per_s"] = int(round(fields["tokens_out"] / secs))
+    return fields
+
+
+def _log_job_event(job, event, ok, level="info", **fields):
+    """LOG-001: the ONE way a job event reaches the app log. A job that failed
+    (ok is False) logs level=error with a scrubbed `reason` (its raw note, else
+    the log's last FAILED line, else the job's error, else the event's own
+    words — capped at 300) and the plain sentence the user saw as `message`.
+    An AI text job (brain set) also logs seconds / brain / model and, when the
+    call's usage record was found, tokens_in / tokens_out / tok_per_s (owner
+    P1). `raw_note` is an internal carrier and NEVER reaches the line, and no
+    empty value does (TL-045 follow-up: success lines used to carry
+    raw_note=''). Never raises (log_event swallows)."""
+    fields = dict(fields)
+    raw_note = fields.pop("raw_note", "") or ""
+    if ok is False:
+        level = "error"
+        reason = (raw_note or _last_failed_line(job)
+                  or job.get("error") or _EVENT_OWN_WORDS.get(event, "")
+                  or job.get("harvest_error") or "")
+        reason = friendly.scrub_log(reason, friendly.REASON_CAP)
+        if reason:
+            fields["reason"] = reason
+        message = job.get("harvest_error") or job.get("error") or reason
+        if message:
+            fields["message"] = message
+    if job.get("brain"):
+        fields.setdefault("brain", job.get("brain"))
+        fields.setdefault("model", (job.get("model") or "")[:80])
+        ended = job.get("ended_at") or time.time()
+        fields.setdefault("seconds", round(ended - job.get("started_at", ended), 1))
+    fields = {k: v for k, v in fields.items() if v is not None and v != ""}
+    activity.log_event("job", name=job.get("name"), event=event, ok=ok, level=level, **fields)
+
+
 def _finish(job, status_value, ok, event, **event_fields):
     """Persists a job's end state and records its token usage (from the trace) on the
     job itself so the UI can show "this run used N tokens" without re-reading the file."""
@@ -371,9 +643,62 @@ def _finish(job, status_value, ok, event, **event_fields):
         # failure for the user's purposes.
         if ok and summary["subtype"] and summary["subtype"] != "success":
             job["ok"] = False
-            job["error"] = "The run stopped early ({}).".format(summary["subtype"])
+            # ERRORS-001: the subtype id ("error_max_turns", ...) never shows on a
+            # page — plain words, the id stays only in the log (Details).
+            job["error"] = "The run stopped early — {}.".format(_subtype_word(summary["subtype"]))
     state.update_state(job=job)
-    activity.log_event("job", name=job.get("name"), event=event, ok=job.get("ok"), **event_fields)
+    _log_job_event(job, event, job.get("ok"), **event_fields)
+    return job
+
+
+def _health_apply_entry():
+    """The "apply" entry of the engine's health heartbeat (output/health_status.json,
+    written by health_update.py at each round's end), read exactly like
+    actions.health_snapshot() reads it — APP_TEST_HEALTH_STATUS honored, {} when
+    unreadable. HOME-001: this heartbeat, not run_scheduled.sh's exit code, is where a
+    round's real verdict lives."""
+    root = paths.DATA_ROOT or paths.ENGINE_DIR
+    path = os.environ.get(
+        "APP_TEST_HEALTH_STATUS",
+        os.path.join(root, "output", "health_status.json"),
+    )
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    entry = data.get("apply")
+    return entry if isinstance(entry, dict) else {}
+
+
+def _round_verdict(job):
+    """HOME-001 (2026-12-03): a finished test_run's own ok flag comes from the process
+    exit code, and run_scheduled.sh ends without `exit $RC` — so the job always looks
+    successful even for a round that failed (TL-003). The round's verdict is the health
+    heartbeat written at its end: apply.last_end (local ISO time), last_rc, note. When
+    that heartbeat belongs to THIS run (last_end at/after the job's started_at, compared
+    as local time with 2 s slack) and last_rc != 0, the job fails and the verdict rides
+    on the persisted job as round_rc/round_note for status() to word. last_rc == 0 or no
+    heartbeat from this run keeps today's behavior. Mutates and returns the job dict;
+    the caller persists it."""
+    entry = _health_apply_entry()
+    if not entry:
+        return job
+    try:
+        end = datetime.datetime.fromisoformat(entry.get("last_end") or "")
+    except (TypeError, ValueError):
+        return job
+    end_epoch = time.mktime(end.timetuple())
+    if end_epoch + 2.0 < job.get("started_at", 0):
+        return job  # an older round's heartbeat — not this run's
+    rc = entry.get("last_rc")
+    if not isinstance(rc, int) or isinstance(rc, bool):
+        return job
+    if rc == 0:
+        return job  # the round finished cleanly — ok stays as is
+    job["ok"] = False
+    job["round_rc"] = rc
+    job["round_note"] = entry.get("note") or ""
     return job
 
 
@@ -387,7 +712,11 @@ def status():
     persisted job, or the trace ended with a non-success subtype — the job process itself
     can exit 0 yet still have produced nothing usable, which isn't something a bare exit
     code alone can say. BRAIN-003: a run whose round stopped at the pre-run intelligence
-    check reads "Stopped: the AI cannot be reached." — the log tail names the probe's reason.
+    check reads "Stopped: the AI cannot be reached." — the log tail names the probe's
+    reason. HOME-001: since run_scheduled.sh exits 0 even for a failed round, a test_run
+    whose health heartbeat recorded last_rc != 0 for THIS run reads "The run did not
+    finish cleanly (code N). <note>" — priority below the two messages above, above the
+    stopped/timeout/unknown ones.
     """
     job = current_job()
     if not job:
@@ -408,12 +737,21 @@ def status():
         if job.get("brain") and job.get("name") in _API_DONE:
             result = _API_DONE.pop(job["name"])
             elapsed = time.time() - job.get("started_at", time.time())
+            # ERRORS-001 on Profile: a failed text job's raw note becomes its plain
+            # sentence HERE (status() is the poll the panel and the layout poller
+            # actually hit, so it usually consumes the result before poll_api_jobs
+            # could) — set BEFORE _finish logs, so the ONE finish line carries
+            # reason + message (LOG-001; there is no second event anymore).
+            if not result["ok"] and result.get("note"):
+                job["harvest_error"] = _note_error_message(
+                    result["note"], job.get("brain"))
             job = _finish(job, "done", bool(result["ok"]),
                           "finished_api" if result["ok"] else "api_failed",
-                          elapsed_s=round(elapsed, 1))
+                          elapsed_s=round(elapsed, 1),
+                          raw_note=result.get("note") or "",
+                          **_token_event_fields(job, result.get("ended_at"),
+                                                result.get("usage")))
             state.update_state(job=job)
-            activity.log_event("job", name=job.get("name"), event="finished_api",
-                               ok=bool(result["ok"]))
         else:
             proc = _HANDLE.get("proc") if _HANDLE.get("name") == name else None
             elapsed_now = time.time() - job.get("started_at", time.time())
@@ -438,12 +776,50 @@ def status():
                 # (2026-11-08: "did not produce an output file").
                 if job.get("pid") is None and job.get("brain"):
                     if job.get("started_at", 0) < _BOOT_TS:
-                        job = _finish(job, "unknown", False, "app_restarted",
-                                      harvest_error="The app restarted mid-read — run it again.")
+                        if _log_ends_done(log_path):
+                            # TL-045 follow-up (owner, 2026-12-12): the thread
+                            # finished its call before the app restarted — DONE is
+                            # written only AFTER the output file, so the AI's
+                            # answer sits complete on disk. Finish the job as done
+                            # and let the normal harvest consume the output,
+                            # instead of throwing a finished answer away (the
+                            # owner's cv_change: 302 s of AI work discarded).
+                            ended = time.time()
+                            started = job.get("started_at", ended)
+                            job = _finish(job, "done", True,
+                                          "recovered_after_restart",
+                                          elapsed_s=round(ended - started, 1),
+                                          **_token_event_fields(
+                                              job, ended,
+                                              _text_usage_since(started)))
+                        else:
+                            # No DONE in the log: the AI had not answered yet when
+                            # the app restarted — the plain sentence now says
+                            # exactly that (set BEFORE the finish event, so the
+                            # ONE log line carries it as message).
+                            job["harvest_error"] = (
+                                "The app restarted before the AI answered — run it again.")
+                            job = _finish(job, "unknown", False, "app_restarted")
                     elif job.get("timeout_s") and elapsed_now > job["timeout_s"]:
                         job = _finish(job, "timeout", False, "timeout", timeout_s=job.get("timeout_s"))
                 elif not _pid_is_ours(job.get("pid")):
                     job = _finish(job, "unknown", None, "resolved_unknown")
+
+    # HOME-001: judge a finished test_run by the round's health heartbeat, exactly once
+    # per job — the verdict (or the fact that there was none from this run) is persisted
+    # as round_checked, so a LATER scheduled round's heartbeat can never re-judge an old
+    # test_run, and the health file is not re-read on every poll. Only "done" is judged:
+    # stopped/timeout jobs keep their own messages.
+    if (job.get("name") == "test_run" and job.get("status") == "done"
+            and not job.get("round_checked") and job.get("round_rc") is None):
+        job = _round_verdict(job)
+        job["round_checked"] = True
+        state.update_state(job=job)
+        # LOG-001: the heartbeat (not the exit code) failed this run — a finished
+        # job that failed logs its ONE error line with the round's own note.
+        if job.get("ok") is False:
+            _log_job_event(job, "round_failed", False,
+                           raw_note=job.get("round_note") or "")
 
     running = job.get("status") == "running"
     ended_at = job.get("ended_at") or time.time()
@@ -453,6 +829,18 @@ def status():
         progress = min(95, int(100 * elapsed / estimate)) if estimate else 0
     else:
         progress = 100
+    # CV-001 Phase B: the CVs tab's read names WHAT it reads and WITH which saved
+    # AI ("Reading Ana_CV with Z.ai…") — the same one-truth shape as the page's
+    # own "Reads with" line; the generic label stays the fallback.
+    label = JOB_LABELS.get(name, name or "")
+    if name == "cv_import" and job.get("source_filename"):
+        stem = job["source_filename"]
+        if stem.lower().endswith(".pdf"):
+            stem = stem[:-4]
+        label = "Reading {} with {}\u2026".format(stem, _ai_badge_name(job.get("brain")))
+    elif name == "cv_sync":
+        label = "Syncing your profile with {}\u2026".format(
+            _ai_badge_name(job.get("brain")))
     error = job.get("harvest_error") or job.get("error") or ""
     # BRAIN-003: the log tail is computed once here and reused both by the check below
     # and the panel payload — a round that stopped at its step 0a intelligence check
@@ -461,6 +849,13 @@ def status():
     if (not error and job.get("status") == "done" and job.get("ok") is False
             and re.search(r"^\[0a\] FAILED — the AI cannot be reached", tail, re.M)):
         error = "Stopped: the AI cannot be reached."
+    # HOME-001: the round heartbeat failed this run — the exit code could not say so.
+    round_rc = job.get("round_rc")
+    if not error and round_rc:
+        note = (job.get("round_note") or "").strip()
+        error = "The run did not finish cleanly (code {}).".format(round_rc)
+        if note:
+            error += " " + note[:200]
     if job.get("status") == "stopped" and not error:
         error = "Stopped by you."
     elif job.get("status") == "timeout" and not error:
@@ -470,7 +865,7 @@ def status():
     return {
         "running": running,
         "name": name,
-        "label": JOB_LABELS.get(name, name or ""),
+        "label": label,
         "elapsed": round(elapsed, 1),
         "estimate_s": estimate,
         "progress": progress,
@@ -552,6 +947,19 @@ def stop():
     return True, "Stopped."
 
 
+ENGINE_AI_MISSING = ("Connect an AI under Connections first — the test round uses the AI you "
+                     "saved there.")
+
+
+def engine_ai_ready():
+    """(True, None) when the AI saved under Connections can run a round on this Mac
+    (FRESHMAC-001) — any provider, through its own harness; else (False, message)."""
+    brain_id, _model, _option = llm.application_brain()
+    if brain_id:
+        return True, None
+    return False, ENGINE_AI_MISSING
+
+
 def _start(name, prompt, timeout_s, canned_output=None, max_turns=None, extra=None, argv=None, env=None):
     # extra: optional dict merged into the persisted job record — e.g. cv_extract stashes
     # the source PDF's filename there so the harvest step (server.py) can later name it in
@@ -568,11 +976,18 @@ def _start(name, prompt, timeout_s, canned_output=None, max_turns=None, extra=No
             JOB_LABELS.get(running_name, running_name)
         )
 
-    # Engine jobs (argv-style) still hard-require the Claude CLI (kept deliberately,
-    # BRAIN-001b: only the refusal text changed). App-side cv_extract for a key-brain
-    # never comes through _start (it runs the llm.py thread path instead).
-    if not actions.test_mode() and argv is not None and state.claude_cli_path() is None:
-        return False, "This job needs Claude. On this page you can add your CV and your answers by hand, or connect Claude under Connections."
+    # Engine jobs (argv-style: "Run a test now") run run_scheduled.sh, whose worker is the
+    # AI the user saved under Connections (Claude through its CLI, or a key provider —
+    # Z.ai, OpenRouter, OpenAI, Claude by key — through pi). FRESHMAC-001 (owner,
+    # 2026-12-16): they used to hard-require the Claude CLI whatever AI was saved, so a
+    # Z.ai user could not start a test round. Now: the saved AI must be usable (its own
+    # CLI present) — llm.application_brain() answers exactly that. The Profile text jobs
+    # (cv_extract, answer_bank) never come through _start — they run the saved AI through
+    # _start_text_job's worker_lib text thread.
+    if not actions.test_mode() and argv is not None:
+        ready, why = engine_ai_ready()
+        if not ready:
+            return False, why
 
     is_claude_job = argv is None
     argv = argv if argv is not None else _claude_argv(prompt, max_turns=max_turns)
@@ -651,19 +1066,54 @@ def _answer_bank_prompt(template_text, profile_text, background_text):
     )
 
 
-def start_answer_bank_job(raw_background):
+def start_answer_bank_job(raw_background, cv_pdf_path=None):
+    """ONEAI-001 step 3 (PAGES-001 2.3): the answer bank is written by the user's ONE
+    saved AI through worker_lib text. The background source is either the pasted text
+    (`raw_background`, the "from your own memory" input) or, when `cv_pdf_path` names
+    a pool PDF, that CV's text — read locally here, before any AI is called, so a
+    scanned/no-text PDF is a direct friendly refusal instead of a failed job. The
+    saved AI gets template + profile.yaml + background on stdin and answers with the
+    finished markdown; the thread stores it in the job's log (the editor reads it)
+    and the files on disk change only through the page's Save button, exactly as
+    before. The job record, progress and one-job slot are unchanged."""
+    if cv_pdf_path:
+        text = _pdf_text(cv_pdf_path)
+        if len(text.strip()) < 200:
+            return False, "This PDF has no readable text (it may be a scan). Try another file."
+    else:
+        text = raw_background or ""
+        if len(text.strip()) < 200:
+            return False, "Paste at least a couple hundred characters of background before generating."
     if not os.path.isfile(paths.PROFILE_YAML):
-        return False, "No profile.yaml yet — fill in the Profile page first."
-    if len((raw_background or "").strip()) < 200:
-        return False, "Paste at least a couple hundred characters of background before generating."
+        return False, "Save your Profile first, then generate."
 
     with open(paths.QA_BANK_TEMPLATE, encoding="utf-8") as fh:
         template_text = fh.read()
     with open(paths.PROFILE_YAML, encoding="utf-8") as fh:
         profile_text = fh.read()
 
-    prompt = _answer_bank_prompt(template_text, profile_text, raw_background)
-    return _start("answer_bank", prompt, ANSWER_BANK_TIMEOUT_S, canned_output=CANNED_QA_BANK, max_turns=30)
+    prompt = _answer_bank_prompt(template_text, profile_text, text)
+    extra = {"source_filename": os.path.basename(cv_pdf_path)} if cv_pdf_path else None
+    return _start_text_job("answer_bank", prompt, ANSWER_BANK_TIMEOUT_S,
+                           extra=extra, canned_log=CANNED_QA_BANK + "\n")
+
+
+def _pdf_text(pdf_path):
+    """A pool PDF's text, read locally with pypdf (lazy import — the same reader the
+    onboarding story flow and the old Background "Use this CV's text" used). Returns
+    "" when the file cannot be read at all; the callers decide on the usable minimum
+    (200 characters — fewer reads as a scan) and answer in plain language.
+
+    The text is NFKC-normalized (TL-039 follow-up): PDF ligature glyphs (ﬁ ﬂ ﬀ)
+    come out of pypdf as single compatibility characters and every AI read grounds
+    on this text — normalized, "ﬁnance" matches the word the CV actually spells
+    "finance" (measured on a real CV: 1/7 → 7/7 words found)."""
+    try:
+        from pypdf import PdfReader
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(pdf_path).pages)
+        return unicodedata.normalize("NFKC", text)
+    except Exception:
+        return ""
 
 
 def start_cv_generate_job():
@@ -740,128 +1190,806 @@ def _cv_extract_api_prompt(cv_text):
     ).format(keys=key_list, cv=cv_text)
 
 
-# Finished API-brain jobs report back through this dict (written by the worker thread,
-# consumed + finalized by poll_api_jobs() on the next page GET) — state.json is only
-# ever written from the server thread, same as for subprocess jobs.
+# CV-002 (b): the ONE small CV writing guide every AI step reads — app/lib/cv_guide.md,
+# plain English, no provider-specific wording. Each CV prompt carries the guide's
+# "Shared rules" section plus its own step section (parsed on `## ` headings), placed
+# ABOVE the JSON-output instructions — the reply format never comes from the guide.
+# Read at call time, cached by mtime so an edited guide needs no restart.
+CV_GUIDE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cv_guide.md")
+_CV_GUIDE_CACHE = {"mtime": None, "sections": None}
+
+
+def _cv_guide_sections():
+    """Parses cv_guide.md into {heading: body} on its `## ` headings, cached by
+    mtime. Returns {} when the guide is missing or unreadable — the caller warns
+    and the prompt still builds (a broken guide must never crash a job)."""
+    try:
+        mtime = os.path.getmtime(CV_GUIDE_PATH)
+    except OSError:
+        return {}
+    if _CV_GUIDE_CACHE["mtime"] == mtime and _CV_GUIDE_CACHE["sections"] is not None:
+        return _CV_GUIDE_CACHE["sections"]
+    try:
+        with open(CV_GUIDE_PATH, encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError:
+        return {}
+    sections, heading = {}, None
+    for line in raw.splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+            sections[heading] = []
+        elif heading is not None:
+            sections[heading].append(line)
+    sections = {key: "\n".join(body).strip() for key, body in sections.items()}
+    _CV_GUIDE_CACHE["mtime"] = mtime
+    _CV_GUIDE_CACHE["sections"] = sections
+    return sections
+
+
+def _cv_guide_block(step_heading):
+    """The guide text ONE prompt carries: the "Shared rules" section + the step's
+    own section, verbatim from cv_guide.md. Empty string (plus one stderr warn)
+    when the guide is missing or unreadable."""
+    sections = _cv_guide_sections()
+    shared, step = sections.get("Shared rules"), sections.get(step_heading)
+    if not shared or not step:
+        print("jobs: cv_guide.md missing or unreadable — prompt built without the "
+              "writing guide (%s)" % CV_GUIDE_PATH, file=sys.stderr)
+        return ""
+    return ("===== WRITING GUIDE =====\n\n"
+            "## Shared rules\n\n" + shared + "\n\n"
+            "## " + step_heading + "\n\n" + step + "\n\n")
+
+
+def _cv_import_prompt(cv_text):
+    """CV-001 Phase B: turns an UPLOADED CV's own text into the JSON Resume subset
+    cv_data.validate() knows — ONE bare JSON object in the reply body. The HARD rules
+    are the CV builder's grounding law (docs/CV_BUILDER.md §6): only facts literally in
+    the text, bullets kept as written (line-break joins + bullet-glyph removal only),
+    dates as written, nothing invented, no placeholders, a key left out when the CV has
+    no data for it, skills grouped as the CV groups them, and the summary is the CV's
+    own profile/summary text — never an invented one. CV-002 (b): the writing guide's
+    shared rules + this step's section ride ABOVE the JSON-output instructions. Plain
+    concatenation, deliberately not str.format(): the shapes below carry literal
+    { } braces."""
+    return (
+        "You are turning the text of one CV (read out of its PDF as plain text) into "
+        "structured CV data for a CV editor.\n\n"
+        + _cv_guide_block("Step: read a CV (import)")
+        + "Reply with ONE bare JSON object — no "
+        "markdown code fence, no commentary, nothing before or after it — using ONLY "
+        "these keys and shapes (the JSON Resume subset this app understands; every key "
+        "is optional — omit any key the CV gives you no real data for, and never emit "
+        "an empty one):\n\n"
+        '  basics: {"name", "label", "email", "phone", "url", "summary", '
+        '"location": {"city", "region", "countryCode"}, "profiles": '
+        "[{\"network\", \"url\"}, ...]}\n"
+        '  work: [{"name", "position", "location", "startDate", "endDate", '
+        '"highlights": [string, ...]}, ...]\n'
+        '  projects: [{"name", "description", "highlights": [string, ...]}, ...]\n'
+        '  skills: [{"name", "keywords": [string, ...]}, ...]\n'
+        '  education: [{"institution", "area", "studyType", "startDate", '
+        '"endDate"}, ...]\n'
+        '  certificates: [{"name", "issuer", "date"}, ...]\n'
+        '  languages: [{"language", "fluency"}, ...]\n\n'
+        "(meta is filled in by the app — leave it out.)\n\n"
+        "HARD RULES — do not break these:\n"
+        "- You are grounded ONLY in the CV text below. Every fact you write must be "
+        "literally in the text. Never invent, never embellish, never infer — and no "
+        "placeholders (no \"N/A\", no \"your name\", no made-up dates).\n"
+        "- Keep bullet lines as written: you may join one wrapped bullet's line breaks "
+        "into a single line and drop the bullet glyph (\u2022, -), but never rewrite, "
+        "shorten or reorder the words.\n"
+        "- Dates stay exactly as written (\"2020\", \"Mar 2021 - Present\").\n"
+        "- skills: keep the CV's own grouping — a group heading becomes the entry's "
+        "\"name\" and its list its \"keywords\". If the CV lists skills without any "
+        "grouping, return one entry with no \"name\" and all skills as \"keywords\".\n"
+        "- \"summary\" in basics is the CV's own profile/summary paragraph, as written. "
+        "Leave it out when the CV has none.\n"
+        "- Valid JSON: inside a text value write every double quote as \\\" (e.g. \"Ran intake calls (\\\"we need someone senior\\\")\").\n"
+        "\n"
+        "Reply with the JSON object only.\n\n"
+        "===== CV TEXT =====\n" + cv_text
+    )
+
+
+def _cv_change_grounding():
+    """CV-001 Phase C: the two grounding sources read locally before any AI is
+    called — the user's profile facts (profile_io.load_profile, the same keys
+    new_from_profile() reads) and the answer bank text (paths.SKILL_ANSWER_BANK,
+    capped at CV_CHANGE_BANK_MAX_CHARS). Missing sources say so in plain words."""
+    profile = profile_io.load_profile()
+    facts = {}
+    if profile:
+        for key in ("identity", "location", "experience", "portfolio_projects",
+                    "technical_stack", "education", "certifications", "languages"):
+            value = profile.get(key)
+            if value:
+                facts[key] = value
+    profile_text = json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True) \
+        if facts else "(no profile saved yet)"
+    bank_text = "(no answer bank saved)"
+    try:
+        if os.path.isfile(paths.SKILL_ANSWER_BANK):
+            with open(paths.SKILL_ANSWER_BANK, encoding="utf-8") as fh:
+                bank_text = fh.read().strip() or bank_text
+    except OSError:
+        pass
+    if len(bank_text) > CV_CHANGE_BANK_MAX_CHARS:
+        bank_text = bank_text[:CV_CHANGE_BANK_MAX_CHARS]
+    return profile_text, bank_text
+
+
+def _cv_change_prompt(cv_json_text, instruction, profile_text, bank_text):
+    """CV-001 Phase C: ONE instruction over the current CV — the reply is ONE bare
+    JSON object {"cv": <full updated CV>, "note": <one short sentence when needed>}.
+    The grounding law (docs/CV_BUILDER.md §6 rule 7): the instruction itself is a
+    fact the user gave; everything else must be literally in the current CV, the
+    profile facts or the answer bank — never an invented employer, title, date,
+    number, tool or certificate; rephrase/shorten/reorder only when asked; nothing
+    the instruction doesn't touch may change. CV-002 (b): the writing guide's shared
+    rules + this step's section ride ABOVE the JSON-output instructions. Plain
+    concatenation, deliberately not str.format(): the shapes below carry literal { }
+    braces (Phase B lesson 1)."""
+    return (
+        "You are editing the structured data of one CV inside a CV editor. The data "
+        "is a subset of the JSON Resume schema (JSON below). The user gives ONE "
+        "instruction; you return the FULL updated CV.\n\n"
+        + _cv_guide_block("Step: change a CV (Ask the AI)")
+        + "Reply with ONE bare JSON object — no markdown code fence, no commentary, "
+        "nothing before or after it — in exactly this shape:\n\n"
+        "  {\"cv\": <full updated CV>, \"note\": \"<one short sentence, only if "
+        "something asked could not be done or needed a fact you did not have>\"}\n\n"
+        "\"cv\" must use ONLY these keys and shapes (the same subset the editor "
+        "understands; every key is optional — keep a key only when it has real "
+        "content, and never emit an empty one):\n\n"
+        "  basics: {\"name\", \"label\", \"email\", \"phone\", \"url\", \"summary\", "
+        "\"location\": {\"city\", \"region\", \"countryCode\"}, \"profiles\": "
+        "[{\"network\", \"url\"}, ...]}\n"
+        "  work: [{\"name\", \"position\", \"location\", \"startDate\", \"endDate\", "
+        "\"highlights\": [string, ...]}, ...]\n"
+        "  projects: [{\"name\", \"description\", \"highlights\": [string, ...]}, ...]\n"
+        "  skills: [{\"name\", \"keywords\": [string, ...]}, ...]\n"
+        "  education: [{\"institution\", \"area\", \"studyType\", \"startDate\", "
+        "\"endDate\"}, ...]\n"
+        "  certificates: [{\"name\", \"issuer\", \"date\"}, ...]\n"
+        "  languages: [{\"language\", \"fluency\"}, ...]\n\n"
+        "(meta is filled in by the app — leave it out. Return the WHOLE CV — the "
+        "changed parts AND every part the instruction does not touch, exactly as "
+        "they are below.)\n\n"
+        "HARD RULES — do not break these:\n"
+        "- The instruction below is a fact the user gave: follow it even when the "
+        "other sources here do not mention it.\n"
+        "- Apart from what the instruction itself says, use ONLY facts that are "
+        "literally in the current CV, the profile facts, or the answer bank below. "
+        "Never invent an employer, title, date, number, tool or certificate — and "
+        "no placeholders (no \"N/A\", no \"your name\", no made-up dates).\n"
+        "- Rephrase, shorten or reorder text ONLY when the instruction asks for it. "
+        "Everything the instruction does not touch must come back exactly as it is.\n"
+        "- Dates stay exactly as written (\"2020\", \"Mar 2021 - Present\") unless "
+        "the instruction itself changes them.\n"
+        "- \"note\": one short sentence ONLY when something asked could not be done, "
+        "or you needed a fact the sources below do not give you. Otherwise an empty "
+        "string \"\".\n"
+        "- Valid JSON: inside a text value write every double quote as \\\" (e.g. \"Ran intake calls (\\\"we need someone senior\\\")\").\n\n"
+        "===== CURRENT CV (JSON) =====\n" + cv_json_text + "\n\n"
+        "===== THE INSTRUCTION =====\n" + instruction + "\n\n"
+        "===== PROFILE FACTS =====\n" + profile_text + "\n\n"
+        "===== ANSWER BANK =====\n" + bank_text
+    )
+
+
+def _cv_sync_grounding():
+    """CVSYNC-001: the three grounding sources read locally before the sync AI
+    is called — the saved CV data is passed in by the starter; the profile
+    facts are EXACTLY the screened fields the sync may propose (screening
+    years incl. skill/tech years, notice, earliest start, the current
+    employer fields experience.most_recent + prior_companies, languages —
+    contact data and search settings never leave the profile file) and the
+    answer bank is qa_bank.md (the file the proposals apply to; capped like
+    the cv_change bank). Missing sources say so in plain words."""
+    profile = profile_io.load_profile()
+    facts = {}
+    if profile:
+        screening = profile.get("screening") or {}
+        screening_facts = {}
+        for key in ("total_years_experience", "skill_years", "tech_years",
+                    "default_unlisted_skill_years", "notice_period",
+                    "earliest_start_date"):
+            if screening.get(key) is not None:
+                screening_facts[key] = screening[key]
+        if screening_facts:
+            facts["screening"] = screening_facts
+        experience = profile.get("experience") or {}
+        experience_facts = {}
+        if experience.get("most_recent"):
+            experience_facts["most_recent"] = experience["most_recent"]
+        if experience.get("prior_companies"):
+            experience_facts["prior_companies"] = experience["prior_companies"]
+        if experience_facts:
+            facts["experience"] = experience_facts
+        if profile.get("languages"):
+            facts["languages"] = profile["languages"]
+    profile_text = json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True) \
+        if facts else "(no profile saved yet)"
+    bank_text = "(no answer bank saved)"
+    try:
+        if os.path.isfile(paths.QA_BANK_MD):
+            with open(paths.QA_BANK_MD, encoding="utf-8") as fh:
+                bank_text = fh.read().strip() or bank_text
+    except OSError:
+        pass
+    if len(bank_text) > CV_SYNC_BANK_MAX_CHARS:
+        bank_text = bank_text[:CV_SYNC_BANK_MAX_CHARS]
+    return profile_text, bank_text
+
+
+def _cv_sync_prompt(cv_json_text, profile_text, bank_text):
+    """CVSYNC-001: ONE comparison job — the reply is ONE bare JSON ARRAY of
+    proposals {file, where, old, new, why}; an empty array means everything
+    already matches. The field table is listed verbatim (the SAME table
+    cv_sync.py enforces); old must be the file's exact current text in the
+    named form, so the app can re-verify it at validation and again at
+    apply. The writing guide's shared rules + the sync step's section ride
+    ABOVE the output instructions (the guide never changes the reply
+    format). Plain concatenation, deliberately not str.format(): the shapes
+    below carry literal { } braces (Phase B lesson 1)."""
+    return (
+        "You are checking whether a person's profile and answer bank still "
+        "match their CV after the CV was changed. Reply with ONE bare JSON "
+        "array — no markdown code fence, no commentary, nothing before or "
+        "after it — listing each update that would make them match, or an "
+        "empty array [] when everything already matches.\n\n"
+        + _cv_guide_block("Step: sync profile to the CV")
+        + "Each item of the array is ONE object in exactly this shape:\n\n"
+        "  {\"file\": \"profile\" or \"qa_bank\", \"where\": \"<field path or "
+        "section heading\", \"old\": \"<exact current text/value>\", "
+        "\"new\": \"<the corrected text/value>\", \"why\": \"<one short "
+        "sentence>\"}\n\n"
+        "\"file\": \"profile\" — \"where\" is one of these field paths ONLY "
+        "(anything else is refused by the app):\n\n"
+        "  screening.total_years_experience   (a number)\n"
+        "  screening.skill_years.<Skill>      (one proposal per skill; a number)\n"
+        "  screening.notice_period            (text)\n"
+        "  screening.earliest_start_date      (text)\n"
+        "  experience.most_recent.company     (text)\n"
+        "  experience.most_recent.title       (text)\n"
+        "  experience.most_recent.industry    (text)\n"
+        "  experience.most_recent.mode        (text)\n"
+        "  experience.most_recent.start       (text)\n"
+        "  experience.most_recent.end         (text)\n"
+        "  experience.most_recent.highlight   (text)\n"
+        "  experience.prior_companies         (the employer names, comma-separated)\n"
+        "  languages                          (one line per language: \"Language: level\")\n\n"
+        "\"file\": \"qa_bank\" — \"where\" is the answer's section heading in the "
+        "answer bank below.\n\n"
+        "HARD RULES — do not break these:\n"
+        "- \"old\" must be EXACTLY what the file says today: for profile fields, "
+        "the value in the exact form the table above names (numbers without "
+        "quotes, lists comma-separated, languages as \"Language: level\" lines) — "
+        "read it from the PROFILE FACTS below, never from memory. When you are "
+        "not certain of the exact current text, leave the item out.\n"
+        "- Use only facts present in the CV. Never invent or adjust a number, "
+        "date, employer or skill to make the profile fit.\n"
+        "- Never propose changes to salary or compensation, the don't-apply "
+        "lists, the job search settings, CV files, or contact data (name, "
+        "email, phone, address, links) — the app refuses them.\n"
+        "- Keep the answers' own style: match the wording and length the answer "
+        "bank already uses; never rewrite an answer beyond the fact that changed.\n"
+        "- \"why\": one short sentence naming the CV fact behind the change.\n"
+        "- Valid JSON: inside a text value write every double quote as \\\" (e.g. \"Ran intake calls (\\\"we need someone senior\\\")\").\n"
+        "\n"
+        "Reply with the JSON array only.\n\n"
+        "===== CURRENT CV (JSON) =====\n" + cv_json_text + "\n\n"
+        "===== PROFILE FACTS =====\n" + profile_text + "\n\n"
+        "===== ANSWER BANK =====\n" + bank_text
+    )
+
+
+def _escape_inner_quotes(text):
+    """Repairs the one JSON mistake models make with CV text (TL-042): a quote
+    INSIDE a string left unescaped — `"Ran intake calls ("we need someone senior")
+    into …"`. Inside a string, a `"` only closes it when the next non-space
+    character is structural (, : } ]) or the end; any other `"` is escaped.
+    Only ever applied after a normal parse failed."""
+    out, in_str, i, n = [], False, 0, len(text)
+    while i < n:
+        ch = text[i]
+        if not in_str:
+            out.append(ch)
+            if ch == '"':
+                in_str = True
+        elif ch == "\\":
+            out.append(text[i:i + 2])
+            i += 1
+        elif ch == '"':
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j >= n or text[j] in ",:}]":
+                out.append(ch)
+                in_str = False
+            else:
+                out.append('\\"')
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _json_from_reply(reply):
+    """The ONE JSON object a cv_import reply must carry. A ```json fence is
+    tolerated (stripped); anything else around the object is not — the prompt
+    asks for a bare object, so a reply that needs more forgiveness than a fence
+    is not usable. Returns the parsed value, or None when it isn't JSON."""
+    text = (reply or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", text)
+        text = re.sub(r"\s*```\s*$", "", text)
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    # Manager fix (CV-001 B check): some models add a sentence before or after the
+    # object — take the outermost {...} once; still None when that is not JSON.
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    body = text[start:end + 1]
+    for candidate in (body, _escape_inner_quotes(body)):
+        try:
+            return json.loads(candidate, strict=False)
+        except ValueError:
+            continue
+    return None
+
+
+def _json_list_from_reply(reply):
+    """The ONE JSON array a cv_sync reply must carry (CVSYNC-001) — each item a
+    proposal object. A ```json fence is tolerated, then the outermost […]; a
+    {…}-wrapped reply counts only when it carries a \"proposals\" list (the
+    one wrap a model plausibly adds). Returns the list, or None."""
+    text = (reply or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", text)
+        text = re.sub(r"\s*```\s*$", "", text)
+    def _parse(candidate):
+        try:
+            return json.loads(candidate, strict=False)
+        except ValueError:
+            return None
+    parsed = _parse(text)
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, dict) and isinstance(parsed.get("proposals"), list):
+        return parsed["proposals"]
+    start, end = text.find("["), text.rfind("]")
+    if start != -1 and end > start:
+        body = text[start:end + 1]
+        for candidate in (body, _escape_inner_quotes(body)):
+            parsed = _parse(candidate)
+            if isinstance(parsed, list):
+                return parsed
+    return None
+
+
+# Finished Profile text jobs report back through this dict (written by the worker
+# thread, consumed + finalized by poll_api_jobs()/status() on the next page GET) —
+# state.json is only ever written from the server thread, same as for subprocess jobs.
 _API_DONE = {}
-_API_PDF = {"path": None}
 
 
 def poll_api_jobs():
-    """Called at the top of GET /profile (alongside the harvest): finalizes a finished
-    API-brain cv_extract job into the persisted job record."""
+    """Called at the top of GET /profile/about (alongside the harvest): finalizes a
+    finished text-job (cv_extract / answer_bank) into the persisted job record. A
+    failed job's note is turned into its plain ERRORS-001 sentence here — the poll
+    runs on the server thread, the one place state.json may be written — so the job
+    panel's red line says what to do and the raw text stays in the job's log (the
+    panel's own Details block)."""
     if not _API_DONE:
         return
     for name, result in _API_DONE.items():
         job = current_job()
         if job and job.get("name") == name and job.get("status") == "running":
-            job.update({"status": "done", "ok": bool(result["ok"]),
-                        "ended_at": result["ended_at"]})
+            ok = bool(result["ok"])
+            job.update({"status": "done", "ok": ok, "ended_at": result["ended_at"]})
+            # LOG-001: the plain sentence goes on the job BEFORE the finish event,
+            # so the ONE log line carries reason (the raw note) + message.
+            if not ok and result.get("note"):
+                job["harvest_error"] = _note_error_message(
+                    result["note"], job.get("brain"))
             state.update_state(job=job)
-            activity.log_event("job", name=name, event="finished_api", ok=bool(result["ok"]))
+            _log_job_event(job, "finished_api", ok,
+                           raw_note=result.get("note") or "",
+                           **_token_event_fields(job, result.get("ended_at"),
+                                                 result.get("usage")))
     _API_DONE.clear()
 
 
-def _api_extract_thread(provider, model, log_path, timeout):
-    """Runs the CV extraction over llm.chat() and writes the output YAML the same
-    harvest step already consumes. The thread writes files + _API_DONE only — never
-    state.json."""
-    from pypdf import PdfReader  # same reader the onboarding story flow uses
+def _note_error_message(note, brain_id):
+    """One failed text job's raw note -> its plain ERRORS-001 sentence (shared by
+    the two finalizers: status()'s thread branch and poll_api_jobs)."""
+    return friendly.friendly_profile_error(
+        note, provider=_ai_badge_name(brain_id))["message"]
+
+
+def _ai_badge_name(brain_id):
+    """The saved AI's short display name for error sentences — the ONE mapping lives
+    in server.py (_ai_badge); this module only needs the name, never the logo, so it
+    keeps its own tiny table in step (imports would cycle: server imports jobs)."""
+    return {"zai": "Z.ai", "claude": "Claude", "codex": "Codex (OpenAI)",
+            "openrouter": "OpenRouter"}.get(brain_id, "the AI")
+
+
+def _worker_lib_argv():
+    """The command the Profile text jobs run. JOBAPPLY_WORKER_LIB is a TEST-ONLY
+    override (a fake script the tests point at, so the call contract — prompt on
+    stdin, reply on stdout, rc 0/65 — can be exercised with no AI called); production
+    always runs the engine's real worker_lib.sh."""
+    return ["bash", os.environ.get("JOBAPPLY_WORKER_LIB") or paths.WORKER_LIB_SH, "text"]
+
+
+def _text_job_env(timeout_s):
+    """The environment one worker_lib text call runs under: the user's data root (so
+    worker_lib reads THIS user's run_config.txt — the saved WORKER/WORKER_MODEL — and
+    key store, and appends the usage line to the user's output/text_usage.ndjson),
+    the usage-ledger part tag, the call's own time cap, and the PATH the server was
+    started with plus the places pi/claude install into (a bare env does not inherit
+    ~/.local/bin reliably — the same augmentation actions.writer_test does)."""
+    env = dict(os.environ)
+    env["PATH"] = ":".join(part for part in (
+        os.path.join(os.path.expanduser("~"), ".local", "bin"),
+        "/opt/homebrew/bin", "/usr/local/bin", env.get("PATH", ""),
+    ) if part)
+    if paths.DATA_ROOT:
+        env["JOBAPPLY_DATA"] = paths.DATA_ROOT
+    env["WORKER_LIB_TEXT_PART"] = "profile"
+    env["WORKER_LIB_TEXT_TIMEOUT"] = str(timeout_s)
+    return env
+
+
+def _text_fail_note(stderr_text):
+    """The one human-readable reason a worker_lib text call failed: its LAST stderr
+    line (rc 65 prints exactly one scrubbed `[text] FAILED (worker/model): reason`
+    line; rc 64 the refusal). The `[text] FAILED (worker/model):` tag is stripped —
+    the reason is what the friendly mapping and the job log want, never the tag."""
+    line = ""
+    for raw in (stderr_text or "").splitlines():
+        stripped = raw.strip()
+        if stripped:
+            line = stripped
+    line = re.sub(r"^\[text\]\s*FAILED\s*(\([^)]*\))?\s*:\s*", "", line)
+    return line[:300]
+
+
+def _text_job_thread(name, prompt, log_path, timeout_s, started_at=None):
+    """The worker thread behind _start_text_job: ONE tool-less worker_lib text call
+    with the user's saved AI (worker_lib reads run_config.txt fresh — the same switch
+    every round reads), prompt on stdin, the plain reply on stdout. The reply is
+    written to the job's log as-is: for cv_extract the thread validates that it
+    parses as YAML and writes the output file the harvest step consumes (DONE/FAILED
+    last line, the contract server.py's harvest reads); for answer_bank the log IS
+    the document the editor shows. Touches only files + _API_DONE — never state.json
+    (the poller owns that). Owner P1 (2026-12-12): the call's own usage record
+    (the LAST text_usage line whose `at` is at/after the job's start) rides along
+    in _API_DONE, so the finish line can carry tokens_in / tokens_out / tok_per_s."""
     result_ok, note = False, ""
     try:
         with open(log_path, "a", encoding="utf-8") as fh:
-            fh.write("[{}] reading CV via {} ({})...\n".format(
-                time.strftime("%H:%M:%S"), provider, model))
-            try:
-                text = "\n".join(p.extract_text() or "" for p in PdfReader(_API_PDF["path"]).pages)
-            except Exception as exc:
-                text = ""
-                note = "PDF unreadable: {}".format(exc)
-            if len(text.strip()) < 200:
-                note = note or "couldn't read enough text from that PDF"
-                fh.write("FAILED " + note + "\n")
-            else:
-                reply = llm.chat(
-                    provider,
-                    system="You extract structured facts from CVs exactly as written, YAML only.",
-                    user=_cv_extract_api_prompt(text), model=model, timeout=timeout)
-                if not reply["ok"]:
-                    note = reply["message"]
-                    fh.write("FAILED " + note + "\n")
-                else:
-                    yaml_text = reply["text"].strip()
-                    if yaml_text.startswith("```"):
-                        yaml_text = yaml_text.strip("`").lstrip("yaml").strip()
-                    import yaml as _yaml
+            proc = subprocess.run(
+                _worker_lib_argv(), cwd=paths.REPO_ROOT,
+                input=prompt.encode("utf-8"),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=_text_job_env(timeout_s), timeout=timeout_s + 30,
+            )
+            reply = proc.stdout.decode("utf-8", errors="replace").strip()
+            if proc.returncode == 65 or proc.returncode == 64:
+                note = _text_fail_note(proc.stderr.decode("utf-8", errors="replace"))
+                fh.write("FAILED {}\n".format(note or "the AI call did not answer"))
+            elif proc.returncode != 0:
+                note = "the AI call failed (code {})".format(proc.returncode)
+                fh.write("FAILED {}\n".format(note))
+            elif not reply:
+                note = "empty reply"
+                fh.write("FAILED {}\n".format(note))
+            elif name == "cv_extract":
+                yaml_text = reply
+                if yaml_text.startswith("```"):
+                    yaml_text = yaml_text.strip("`").lstrip("yaml").strip()
+                import yaml as _yaml
+                try:
                     parsed = _yaml.safe_load(yaml_text)
-                    if not isinstance(parsed, dict) or not parsed:
-                        note = "the model's answer wasn't usable YAML"
-                        fh.write("FAILED " + note + "\n")
+                except _yaml.YAMLError:
+                    parsed = None
+                if not isinstance(parsed, dict) or not parsed:
+                    note = "the AI's answer wasn't usable YAML"
+                    fh.write("FAILED {}\n".format(note))
+                else:
+                    os.makedirs(os.path.dirname(paths.CV_EXTRACT_OUTPUT_YAML), exist_ok=True)
+                    with open(paths.CV_EXTRACT_OUTPUT_YAML, "w", encoding="utf-8") as yfh:
+                        yfh.write(_yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False))
+                    fh.write("DONE\n")
+                    result_ok = True
+            elif name in ("cv_import", "cv_change", "cv_sync"):
+                # CV-001 Phase B (cv_import) / Phase C (cv_change) / CVSYNC-001
+                # (cv_sync): the reply must carry ONE JSON object — the CV data
+                # itself (import) or {"cv", "note"} (change) — or ONE JSON array
+                # of proposals (sync) — validated here, written to the one
+                # output file; the harvest (server.py) reads it once and
+                # DELETES the file. A reply that isn't usable fails the job
+                # with the ERRORS-001 note ("wasn't usable"), never a
+                # half-written file. (cv_change also validates the cv through
+                # cv_data.validate and keeps only a short note; cv_sync keeps
+                # only flat string proposals — the AI never writes app state.)
+                if name == "cv_change":
+                    payload = _json_from_reply(reply)
+                    cv = payload.get("cv") if isinstance(payload, dict) else None
+                    if isinstance(cv, dict) and cv:
+                        note = payload.get("note") if isinstance(payload, dict) else ""
+                        payload = {"cv": cv_data.validate(cv),
+                                   "note": str(note or "")[:300]}
+                elif name == "cv_sync":
+                    proposals = _json_list_from_reply(reply)
+                    if isinstance(proposals, list):
+                        kept = []
+                        for item in proposals[:cv_sync.MAX_PROPOSALS]:
+                            if not isinstance(item, dict):
+                                continue
+                            kept.append({
+                                "file": str(item.get("file") or "")[:20],
+                                "where": str(item.get("where") or "")[:cv_sync.MAX_WHERE],
+                                "old": str(item.get("old") or "")[:cv_sync.MAX_OLD],
+                                "new": str(item.get("new") or "")[:cv_sync.MAX_NEW],
+                                "why": str(item.get("why") or "")[:cv_sync.MAX_WHY],
+                            })
+                        payload = {"proposals": kept}
                     else:
-                        with open(paths.CV_EXTRACT_OUTPUT_YAML, "w", encoding="utf-8") as yfh:
-                            yfh.write(_yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False))
-                        fh.write("DONE\n")
-                        result_ok = True
+                        payload = None
+                else:
+                    payload = _json_from_reply(reply)
+                if not isinstance(payload, dict) or not payload:
+                    note = "the AI's answer wasn't usable JSON"
+                    # the unusable reply itself goes into the log FIRST (the
+                    # panel's Details shows it; the page never does) — the
+                    # FAILED line stays LAST, it is what the harvest reads
+                    fh.write((reply or "")[:60000] + "\n")
+                    fh.write("FAILED {}\n".format(note))
+                else:
+                    out_path = (paths.CV_CHANGE_OUTPUT_JSON if name == "cv_change"
+                                else paths.CV_SYNC_OUTPUT_JSON if name == "cv_sync"
+                                else paths.CV_IMPORT_OUTPUT_JSON)
+                    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                    with open(out_path, "w", encoding="utf-8") as jfh:
+                        json.dump(payload, jfh, ensure_ascii=False)
+                    fh.write("DONE\n")
+                    result_ok = True
+            else:
+                fh.write(reply + "\n")
+                result_ok = True
+    except subprocess.TimeoutExpired:
+        note = "the AI did not answer in time"
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write("FAILED {}\n".format(note))
+    except OSError as exc:
+        note = str(exc)[:200]
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write("FAILED could not run the AI call: {}\n".format(note))
     finally:
-        _API_DONE["cv_extract"] = {"ok": result_ok, "ended_at": time.time(), "note": note}
+        result = {"ok": result_ok, "ended_at": time.time(), "note": note}
+        token_counts = _text_usage_since(started_at)
+        if token_counts:
+            result["usage"] = token_counts
+        _API_DONE[name] = result
 
 
-def start_cv_extract_job(pdf_path, brain="claude", model=None):
-    """pdf_path: absolute path to the just-uploaded CV PDF (already saved into
-    claude_applicator/data/ by the caller — see server.py's shared _save_cv_upload). Any
-    stale output from a previous run is removed up front so a crashed/killed job can never
-    leave behind a file a later harvest mistakes for this run's output.
+def _start_text_job(name, prompt, timeout_s, extra=None, canned_log=""):
+    """The shared start for the two Profile text jobs (ONEAI-001 steps 2-3). Refuses
+    while another job runs (non-blocking, the one-slot rule) and when no AI is saved
+    (the plain ERRORS-001 sentence — the saved AI decides, there is no picker). The
+    job record is the thread-job shape the pages already poll (brain + model set,
+    pid None; resolved via _API_DONE by status()/poll_api_jobs; timeout by the same
+    guards as before). APP_TEST: nothing is spawned — the canned text is the whole
+    log and the job is done at once (unless JOBAPPLY_WORKER_LIB points at a fake
+    script, which the tests use to exercise the real thread)."""
+    if is_running():
+        running_name = (current_job() or {}).get("name")
+        return False, "A job is already running ({}). Wait for it to finish before starting another.".format(
+            JOB_LABELS.get(running_name, running_name))
+    brain_id, model, _option = llm.application_brain()
+    if not brain_id:
+        return False, "Connect an AI first on the Connections page."
 
-    Guard (2026-08-19): a finished-but-not-yet-harvested cv_extract is refused rather than
-    silently restarted — restarting would delete that finished run's output file before the
-    Profile page ever read it (exactly what happened when a page reload re-submitted the
-    form: 64 seconds of extraction thrown away)."""
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    log_path = os.path.join(_job_dir(), "{}-{}.log".format(name, ts))
+    job_rec = {"name": name, "pid": None, "log_path": log_path,
+               "started_at": time.time(), "status": "running", "ok": None,
+               "timeout_s": timeout_s, "brain": brain_id, "model": model}
+    job_rec.update(extra or {})
+    state.update_state(job=job_rec)
+    activity.log_event("job", name=name, event="started", brain=brain_id, model=model)
+
+    if actions.test_mode() and not os.environ.get("JOBAPPLY_WORKER_LIB"):
+        with open(log_path, "w", encoding="utf-8") as fh:
+            fh.write("[APP_TEST] would run: bash {} text (saved AI: {})\n".format(
+                paths.WORKER_LIB_SH, brain_id))
+            fh.write(canned_log)
+        state.update_state(job={**job_rec, "status": "done", "ok": True,
+                                "ended_at": time.time()})
+        return True, None
+
+    threading.Thread(target=_text_job_thread,
+                     args=(name, prompt, log_path, timeout_s, job_rec["started_at"]),
+                     daemon=True,
+                     name="job-{}".format(name)).start()
+    return True, None
+
+
+def start_cv_extract_job(pdf_path):
+    """pdf_path: absolute path to the CV PDF (already saved into the pool by the
+    caller — see server.py's shared _save_cv_upload). ONEAI-001 step 2 (PAGES-001
+    2.2): runs with the user's ONE saved AI through worker_lib text, tool-less — the
+    app reads the PDF text locally first (pypdf, the key-brain path's reader; a
+    scanned PDF is a direct friendly refusal) and the saved AI gets the text plus the
+    extraction instructions on stdin; its reply must be the bare YAML, which the
+    thread validates and writes to the output file the harvest step consumes (the
+    output is parsed AGAIN by profile_io.parse_cv_extract_yaml at harvest — an extra
+    key is dropped, bad YAML is a clear failure, never a stored draft). The brain and
+    model parameters are GONE: the saved AI decides, the page only names it.
+
+    Guard (2026-08-19): a finished-but-not-yet-harvested cv_extract is refused rather
+    than silently restarted — restarting would delete that finished run's output file
+    before the About you page ever read it (exactly what happened when a page reload
+    re-submitted the form: 64 seconds of extraction thrown away)."""
     job = current_job()
     if (job and job.get("name") == "cv_extract" and job.get("status") != "running"
             and not job.get("harvested") and os.path.isfile(paths.CV_EXTRACT_OUTPUT_YAML)):
-        return False, "The last CV read is finished — reload the Profile page to see its suggestions first."
+        return False, "The last CV read is finished — reload the About you page to see its suggestions first."
 
     if os.path.isfile(paths.CV_EXTRACT_OUTPUT_YAML):
         os.remove(paths.CV_EXTRACT_OUTPUT_YAML)
 
-    prompt = _cv_extract_prompt(pdf_path)
-    extra = {"source_filename": os.path.basename(pdf_path), "harvested": False}
-
-    if actions.test_mode():
-        _job_dir()  # ensure app/jobs/ exists before writing the fixture into it
+    if actions.test_mode() and not os.environ.get("JOBAPPLY_WORKER_LIB"):
+        _job_dir()  # ensure the jobs dir exists before writing the fixture into it
         with open(paths.CV_EXTRACT_OUTPUT_YAML, "w", encoding="utf-8") as fh:
             fh.write(CANNED_CV_EXTRACT_YAML)
 
-    # --- key-brain path: thread + chat API, same job record shape on finish ------------
-    if brain != "claude":
-        if is_running():
-            return False, "A job is already running — wait for it to finish before starting another."
-        model = llm.model_for(brain, model)
-        if not model:
-            return False, "Set a model id for that brain first (e.g. glm-5.3-flash for Zai)."
-        llm.remember_model(brain, model)
-        ts = time.strftime("%Y%m%d-%H%M%S")
-        log_path = os.path.join(_job_dir(), "cv_extract-{}.log".format(ts))
-        job_rec = {"name": "cv_extract", "pid": None, "log_path": log_path,
-                   "started_at": time.time(), "status": "running", "ok": None,
-                   "timeout_s": CV_EXTRACT_TIMEOUT_S, "brain": brain, "model": model}
-        job_rec.update(extra)
-        state.update_state(job=job_rec)
-        activity.log_event("job", name="cv_extract", event="started", brain=brain, model=model)
-        if actions.test_mode():
-            # canned: instant DONE so the APP_TEST walkthrough exercises the harvest
-            with open(log_path, "w", encoding="utf-8") as fh:
-                fh.write("[APP_TEST] would call {} ({}).\nDONE\n".format(brain, model))
-            state.update_state(job={**job_rec, "status": "done", "ok": True,
-                                    "ended_at": time.time()})
-            return True, None
-        _API_PDF["path"] = pdf_path
-        import threading
-        threading.Thread(target=_api_extract_thread,
-                         args=(brain, model, log_path, 120), daemon=True).start()
-        return True, None
+    cv_text = _pdf_text(pdf_path)
+    if len(cv_text.strip()) < 200:
+        return False, "This PDF has no readable text (it may be a scan). Try another file."
 
-    return _start("cv_extract", prompt, CV_EXTRACT_TIMEOUT_S, canned_output="DONE", max_turns=30, extra=extra)
+    prompt = _cv_extract_api_prompt(cv_text)
+    extra = {"source_filename": os.path.basename(pdf_path), "harvested": False}
+    return _start_text_job("cv_extract", prompt, CV_EXTRACT_TIMEOUT_S,
+                           extra=extra, canned_log="DONE\n")
+
+
+def start_cv_import_job(pdf_path):
+    """CV-001 Phase B (owner decision 2026-12-11): "Update" on an UPLOADED PDF —
+    the pool CV that has no <stem>.cv.json sidecar yet. The app reads the PDF's
+    text locally (pypdf; a scanned PDF is the direct friendly refusal, like
+    cv_extract), caps it at ~20 000 chars, and the user's ONE saved AI turns it
+    into the JSON Resume subset cv_data.validate() knows (one bare JSON object;
+    the grounding rules are spelled out in _cv_import_prompt). The reply is
+    validated + written to paths.CV_IMPORT_OUTPUT_JSON by the thread; the
+    harvest (server.py) reads it ONCE, writes the PDF's sidecar (so the next
+    Update opens the editor with no second AI call) and a new draft, and sends
+    the user into the editor. The PDF itself is never edited; saving from the
+    editor versions the pool PDF exactly as CV-001 Phase A does. Same thread
+    job shape, one-slot rule, saved-AI rule and APP_TEST canned stub as
+    cv_extract (the canned reply is CANNED_CV_IMPORT_JSON).
+
+    Guard (the cv_extract lesson): a finished-but-not-yet-harvested cv_import is
+    refused rather than restarted — restarting would throw away a finished read
+    before the CVs tab's reload ever turned it into sidecar + draft."""
+    job = current_job()
+    if (job and job.get("name") == "cv_import" and job.get("status") != "running"
+            and not job.get("harvested") and os.path.isfile(paths.CV_IMPORT_OUTPUT_JSON)):
+        return False, "The last CV import is finished — reload the CVs tab to open it first."
+
+    if os.path.isfile(paths.CV_IMPORT_OUTPUT_JSON):
+        os.remove(paths.CV_IMPORT_OUTPUT_JSON)
+
+    cv_text = _pdf_text(pdf_path)
+    if len(cv_text.strip()) < 200:
+        return False, "This PDF has no readable text (it may be a scan). Try another file."
+
+    if actions.test_mode() and not os.environ.get("JOBAPPLY_WORKER_LIB"):
+        _job_dir()  # ensure the jobs dir exists before writing the fixture into it
+        with open(paths.CV_IMPORT_OUTPUT_JSON, "w", encoding="utf-8") as fh:
+            fh.write(CANNED_CV_IMPORT_JSON)
+
+    if len(cv_text) > CV_IMPORT_MAX_CHARS:
+        cv_text = cv_text[:CV_IMPORT_MAX_CHARS]
+
+    prompt = _cv_import_prompt(cv_text)
+    extra = {"source_filename": os.path.basename(pdf_path), "harvested": False}
+    return _start_text_job("cv_import", prompt, CV_IMPORT_TIMEOUT_S,
+                           extra=extra, canned_log="DONE\n")
+
+
+def start_cv_change_job(draft_id, instruction):
+    """CV-001 Phase C (owner said "phase C" 2026-12-11): "Ask the AI to change
+    something" in the CV editor. The route has already saved the draft (the JS
+    autosave runs before the ask posts, so the AI sees exactly what is on screen);
+    this reads it back, reads the grounding sources locally (profile facts + the
+    answer bank) and starts ONE cv_change text job with the user's saved AI: the
+    current CV as JSON + the instruction + the sources on stdin, ONE bare JSON
+    object {"cv": <full updated CV>, "note": ...} back. The reply is validated +
+    written to paths.CV_CHANGE_OUTPUT_JSON by the thread; the harvest
+    (server.py) reads it ONCE, diffs it against the draft (cv_data.diff — the APP
+    computes the changes, never the AI) and stores them as the draft's suggestion
+    (cv_drafts/<id>.suggestion.json) for the accept/reject review. Same thread
+    job shape, one-slot rule, saved-AI rule and APP_TEST canned stub as
+    cv_import (the canned output is CANNED_CV_CHANGE_OUTPUT).
+
+    A new Ask replaces any pending suggestion — the old one is deleted here, on
+    a successful start only (a refused ask keeps the review the user has)."""
+    data = cv_data.load_draft(draft_id)
+    if data is None:
+        return False, "That CV draft is gone — it may already have been saved or deleted."
+
+    if os.path.isfile(paths.CV_CHANGE_OUTPUT_JSON):
+        os.remove(paths.CV_CHANGE_OUTPUT_JSON)
+
+    profile_text, bank_text = _cv_change_grounding()
+    cv_json_text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+    prompt = _cv_change_prompt(cv_json_text, instruction.strip(), profile_text, bank_text)
+
+    if actions.test_mode() and not os.environ.get("JOBAPPLY_WORKER_LIB"):
+        _job_dir()  # ensure the jobs dir exists before writing the fixture into it
+        with open(paths.CV_CHANGE_OUTPUT_JSON, "w", encoding="utf-8") as fh:
+            json.dump(CANNED_CV_CHANGE_OUTPUT, fh, ensure_ascii=False)
+
+    extra = {"draft_id": draft_id, "harvested": False}
+    started, err = _start_text_job("cv_change", prompt, CV_CHANGE_TIMEOUT_S,
+                                   extra=extra, canned_log="DONE\n")
+    if started:
+        # A new Ask replaces any pending suggestion — cleared only on a real
+        # start, so a refused ask (busy, no AI) keeps the review the user has.
+        cv_data.delete_suggestion(draft_id)
+    return started, err
+
+
+def start_cv_sync_job(filename):
+    """CVSYNC-001 (owner pick 2026-12-13, Proposal-1): the AI step behind the
+    after-save pop-up — "You changed your CV. Update your profile and answers
+    so they match?" Reads the SAVED CV data (the pool CV's .cv.json sidecar),
+    the screened profile facts (years, skill years, notice, earliest start,
+    the current-employer fields, languages — the same table cv_sync.py
+    enforces) and qa_bank.md locally, then starts ONE cv_sync text job with
+    the user's saved AI: the three sources on stdin, ONE bare JSON array of
+    proposals {file, where, old, new, why} back. The reply is validated +
+    written to paths.CV_SYNC_OUTPUT_JSON by the thread; the harvest
+    (server.py) re-validates every row against the CURRENT files
+    (cv_sync.clean_proposals — salary, blocklist, search settings, contact
+    data and misquoted `old`s are dropped HERE) and stores the review the
+    accept/skip page shows. Nothing is ever written without the user's
+    accept. Same thread job shape, one-slot rule, saved-AI rule and APP_TEST
+    canned stub as cv_import/cv_change (CANNED_CV_SYNC_PROPOSALS).
+
+    A new sync replaces any stored review (the raw output file is removed
+    here before the start, so a refused start keeps the old review)."""
+    data = cv_data.load_cv_json(filename)
+    if data is None:
+        return False, "That CV has no editable data — open it in the editor and save it first."
+
+    if os.path.isfile(paths.CV_SYNC_OUTPUT_JSON):
+        os.remove(paths.CV_SYNC_OUTPUT_JSON)
+
+    profile_text, bank_text = _cv_sync_grounding()
+    cv_json_text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+    prompt = _cv_sync_prompt(cv_json_text, profile_text, bank_text)
+
+    if actions.test_mode() and not os.environ.get("JOBAPPLY_WORKER_LIB"):
+        _job_dir()  # ensure the jobs dir exists before writing the fixture into it
+        with open(paths.CV_SYNC_OUTPUT_JSON, "w", encoding="utf-8") as fh:
+            json.dump(CANNED_CV_SYNC_PROPOSALS, fh, ensure_ascii=False)
+
+    extra = {"cv_filename": filename, "harvested": False}
+    return _start_text_job("cv_sync", prompt, CV_SYNC_TIMEOUT_S,
+                           extra=extra, canned_log="DONE\n")
+
 
 
 _MODE_LINE_RE = re.compile(r"^MODE:\s*([a-z]+)")
@@ -892,7 +2020,8 @@ def start_test_run_job():
         with open(paths.RUN_CONFIG, encoding="utf-8") as fh:
             run_config_lines = fh.readlines()
     except OSError:
-        return False, "run_config.txt not found — set up the Schedule page first."
+        # ERRORS-001: the file's name is engine-speak; the page says what to do.
+        return False, "The run settings are missing — set up the Schedule page first."
 
     mode = None
     for line in run_config_lines:
@@ -905,7 +2034,9 @@ def start_test_run_job():
                         "the Schedule page first.")
 
     argv = ["bash", paths.RUN_SCHEDULED_SH]
-    env = {"JOBAPPLY_QUERY_COUNT": "1", "JOBAPPLY_MAX_APPLIES": "1", "JOBAPPLY_SKIP_SWEEPS": "1"}
+    # MONITOR-001: JOBAPPLY_TRIGGER tells telemetry.py this round was "Run a test now".
+    env = {"JOBAPPLY_QUERY_COUNT": "1", "JOBAPPLY_MAX_APPLIES": "1", "JOBAPPLY_SKIP_SWEEPS": "1",
+           "JOBAPPLY_TRIGGER": "test"}
     return _start(
         "test_run", "", TEST_RUN_TIMEOUT_S,
         canned_output=CANNED_TEST_RUN_LOG, argv=argv, env=env,

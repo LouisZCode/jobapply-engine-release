@@ -79,24 +79,80 @@ The password separates people who share this Mac; it does not encrypt files.
 For development and tests: starting the server with `JOBAPPLY_DATA` set skips the
 login page and runs the old single-user way against that folder.
 
-## Which AI runs applications (2026-11-25)
+## The app's pages (2026-12-11)
 
-On the Connections page, under "Applications", you pick the AI that reads job posts and
-fills in the forms for you:
+| Page | What you do there |
+|---|---|
+| Home | See if everything is ready (AI, your data, LinkedIn), keep the Mac awake for the daily run; a system check runs once a day |
+| Profile | CVs (your saved CVs, the default one; click a CV to see its PDF next to the list; rename with the pencil; **create a CV** in a form with a live preview, or **update** an uploaded CV (your AI reads it into the form), **ask the AI to change something** (you accept each change), and save it as a PDF; the AI's time shows on each step — see `docs/CV_BUILDER.md`) · About you (the facts forms ask for; "Fill from my CV") · Background (your stories → the answer bank the writer uses) |
+| Connections | LinkedIn; the one AI (provider, model, key or login, tested automatically); AI usage by day / week / month |
+| Application Dashboard | Your applications with filters (date, status, company, prepared/submitted) · Don't apply to (companies, title words) |
+| Schedule | Turn the daily run on, its time, how many per run, Prepare or Live; set up Gmail; test the writer |
 
-| Option | What it needs | Default model |
+When something fails the page says what happened in one plain sentence and what to do; the
+technical text is under "Details" if someone needs it.
+
+## Which AI the app uses (updated 2026-12-10)
+
+One AI per user does everything: applications, the Gmail mail agent, the writer (answers and
+cover letters), "Fill from my CV" and the answer bank. Pick it on **Connections → Intelligence**:
+choose a provider, connect it, pick a model. Each provider shows its own status; the blue one is
+the AI in use. Connecting or changing anything runs one short real test automatically.
+
+| Provider | Connect with | Recommended model (the list offers a few more) |
 |---|---|---|
-| Claude | the Claude CLI and a Claude login | `claude-haiku-5-5` |
-| Z.ai | a Z.ai key and pi | `zai/glm-5.3-flash` |
-| Z.ai (China) | a Z.ai China key and pi | `zai-coding-cn/glm-5.3-flash` |
-| OpenRouter | an OpenRouter key and pi | `openrouter/z-ai/glm-5.3-flash` |
-| OpenAI | an OpenAI key and pi | `openai/gpt-5.4-mini` |
+| Z.ai | an API key (international or China account — the app finds which) | `glm-5.3-flash` |
+| Claude | your Claude account login (Claude CLI) **or** an Anthropic API key | `claude-haiku-5-5` |
+| Codex (OpenAI) | an OpenAI API key | `gpt-5.4-mini` |
+| OpenRouter | an OpenRouter key | free text, e.g. `z-ai/glm-5.3-flash` |
 
-The model field takes `provider/model` and can be changed. pi is a small program that
-runs the AI: install it once with `curl -fsSL https://pi.dev/install.sh | sh` if the
-page says it is missing. A run uses only what you connected in the app — the worker
-starts with an empty pi of its own (none of the pi setup of the person at the keyboard:
-no other servers, skills or logins) and records in the database which AI and model ran
-each application.
+Everything except the Claude account login runs through pi, a small program that runs the AI:
+install it once with `curl -fsSL https://pi.dev/install.sh | sh` if the page says it is missing.
+A run uses only what you connected in the app — the worker starts with an empty pi of its own
+(none of the pi setup of the person at the keyboard) and records in the database which AI and
+model ran each application. AI usage (tokens, cost, by provider and by part) is on Connections.
 
-The helper jobs on the Documents page (generate a CV, draft answers) still need Claude.
+The AI CV builder is hidden until the CV creator (todo CV-001) replaces it.
+
+## Logs and window size
+
+- **Logs (LOG-001):** everything you do in the app is logged per user in
+  `~/JobApply/users/<you>/data/logs/app-YYYY-MM-DD.ndjson`: pages, actions, failures with their
+  reason, crashes, and each AI job's time and speed (keys and form contents never). The window's
+  own log is `~/JobApply/logs/tower-YYYY-MM-DD.log`. Both keep 7 days, then move into `archive/`.
+  Read them with `app/.venv/bin/python3 app/tools/show_log.py --user <you> [--errors] [--days N]`.
+- **Any window size (RESP-001):** pages rearrange from the smallest window (960 px, the sidebar
+  becomes icons) to a big screen (cards side by side). Developers check it with
+  `app/tools/layout_check.py` (see `DESIGN.md` → Layout).
+
+## How the job AI uses the browser
+
+The AI acts on LinkedIn only through the browser tool — clicks, typing and choices — never through
+scripts inside the page (scripts may only read). Its tab is brought to front when it starts, and if
+two clicks in a row fail the round stops and says so ("The browser could not click on the page twice
+in a row — the round stopped."). Before each round the app refreshes your saved program from the
+latest version, so improvements reach every user without pressing Save.
+
+## What keeps a live round safe (2026-12-13)
+
+- **Only your switched-on searches run.** Each search in your profile can be switched off
+  (`enabled: false`), capped (`max_pages`), and has a language (`lang`); the round skips switched-off
+  ones and says so. Saving the Profile page keeps these settings.
+- **"Applications per run" limits the whole round**, not each AI launch. "Applications per day"
+  is a rolling 24 hours across all rounds.
+- **Job languages:** a job is skipped when its post or a required language is not on your list
+  (Profile → Job languages: English, German, Spanish). A checker decides, not the AI's guess; the
+  guard refuses to start an application without the checker's stamp.
+- **No accounts:** the AI never signs up or uses "Continue with Google/LinkedIn…" on other sites; it
+  skips such jobs.
+- **Your CV from the profile is always uploaded** — never an older resume LinkedIn has saved.
+- **Every application is recorded through one small tool**, `claude_applicator/record.py`:
+  `pending` right before Submit, `applied` after the confirmation, `prepared` in prepare mode. It
+  checks duplicates, the blocklist, reapply waits, active interviews, silent companies and the
+  language stamp first; the AI cannot write the database any other way. After every round,
+  `reconcile_pending.py` settles a record left pending by a crash. Check the tool any time with
+  `python3 claude_applicator/record_check.py` (throwaway database, cleans up after itself).
+- **The AI provider not answering** (rate limit, overload, network): the round waits 1, 2, then
+  4 minutes and retries, saying why; after 3 retries it stops with the reason.
+- **After you change your CV**, the CVs tab offers to align your profile and answers with it; the
+  AI proposes each change and you accept or skip it row by row.

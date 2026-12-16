@@ -86,28 +86,72 @@ fi
 
 export JOBAPPLY_USERS_DIR="${JOBAPPLY_USERS_DIR:-${JOBAPPLY_ENGINE_HOME:-$HOME/JobApply}/users}"
 
+# REOPEN-001 (2026-12-03): in the loop below the server runs as a CHILD of this
+# script — a plain SIGTERM to us used to kill only bash and orphan the server (the
+# tower's old single-signal stop depended on the pre-MULTI-002 `exec`). The tower
+# now kills the whole process group; this trap is the second half of the contract:
+# a TERM/INT/HUP that reaches ONLY this script (`kill <pid>` in a terminal, a
+# closing window, launchd) is forwarded to the server child, and both go down
+# together. bash 3.2-compatible: numeric signals only.
+SERVER_PID=""
+stop_with_server() {
+  SIG="$1"
+  if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill -"$SIG" "$SERVER_PID" 2>/dev/null
+    wait "$SERVER_PID" 2>/dev/null
+  fi
+  exit $((128 + SIG))
+}
+trap 'stop_with_server 15' TERM
+trap 'stop_with_server 2'  INT
+trap 'stop_with_server 1'  HUP
+
+# One place that turns a user name (or empty / "login" / a name without a
+# user.json) into that user's environment. Used by the first start (reopen as the
+# last user) and by every exit-62 switch below — the same env export both times.
+apply_user_env() {
+  WHO="$1"
+  if [[ -z "$WHO" || "$WHO" == "login" || ! -f "$JOBAPPLY_USERS_DIR/$WHO/user.json" ]]; then
+    unset JOBAPPLY_DATA JOBAPPLY_USER JOBAPPLY_CHROME_PROFILE JOBAPPLY_CDP_PORT
+    echo "[run_app] login page"
+    return
+  fi
+  # data_root, chrome_profile, cdp_port — one line, tab-separated (chrome_profile
+  # contains spaces, so the separator must not be a plain space).
+  LINE="$("$PY" -c 'import json,sys
+u = json.load(open(sys.argv[1]))
+print(u["data_root"] + "\t" + u["chrome_profile"] + "\t" + str(u["cdp_port"]))' "$JOBAPPLY_USERS_DIR/$WHO/user.json")"
+  IFS=$'\t' read -r DATA_ROOT CHROME_PROFILE CDP_PORT <<< "$LINE"
+  export JOBAPPLY_DATA="$DATA_ROOT" JOBAPPLY_USER="$WHO" \
+         JOBAPPLY_CHROME_PROFILE="$CHROME_PROFILE" JOBAPPLY_CDP_PORT="$CDP_PORT"
+  echo "[run_app] user: $WHO"
+}
+
+# The next user the server asked for: it writes <users dir>/.switch before its
+# exit-62 ("login" after a logout). Empty output when the file does not exist.
+pending_switch() {
+  if [[ -f "$JOBAPPLY_USERS_DIR/.switch" ]]; then
+    tr -d '[:space:]' < "$JOBAPPLY_USERS_DIR/.switch"
+  fi
+}
+
+# REOPEN-001: the app reopens as its last user. .switch survives an app restart and
+# names whoever was active when it was closed; logout writes "login", so a
+# logged-out app reopens on the login page. No file at all (first ever run) → login.
+apply_user_env "$(pending_switch)"
+
+# MULTI-002 switch loop, REOPEN-001 process shape: the server runs in the
+# background so `wait` can be interrupted by the traps above; exit 62 still means
+# "restart me as .switch's user, same port". Any other exit code ends the loop (the
+# tower's supervisor takes it from there — one automatic restart, then an error).
 while true; do
-  "$PY" "$SCRIPT_DIR/server.py"
+  "$PY" "$SCRIPT_DIR/server.py" &
+  SERVER_PID=$!
+  wait "$SERVER_PID"
   CODE=$?
+  SERVER_PID=""
   if [[ "$CODE" -ne 62 ]]; then
     exit "$CODE"
   fi
-  NEXT=""
-  if [[ -f "$JOBAPPLY_USERS_DIR/.switch" ]]; then
-    NEXT="$(tr -d '[:space:]' < "$JOBAPPLY_USERS_DIR/.switch")"
-  fi
-  if [[ -z "$NEXT" || "$NEXT" == "login" ]]; then
-    unset JOBAPPLY_DATA JOBAPPLY_USER JOBAPPLY_CHROME_PROFILE JOBAPPLY_CDP_PORT
-    echo "[run_app] login page"
-  else
-    # data_root, chrome_profile, cdp_port — one line, tab-separated (chrome_profile
-    # contains spaces, so the separator must not be a plain space).
-    LINE="$("$PY" -c 'import json,sys
-u = json.load(open(sys.argv[1]))
-print(u["data_root"] + "\t" + u["chrome_profile"] + "\t" + str(u["cdp_port"]))' "$JOBAPPLY_USERS_DIR/$NEXT/user.json")"
-    IFS=$'\t' read -r DATA_ROOT CHROME_PROFILE CDP_PORT <<< "$LINE"
-    export JOBAPPLY_DATA="$DATA_ROOT" JOBAPPLY_USER="$NEXT" \
-           JOBAPPLY_CHROME_PROFILE="$CHROME_PROFILE" JOBAPPLY_CDP_PORT="$CDP_PORT"
-    echo "[run_app] user: $NEXT"
-  fi
+  apply_user_env "$(pending_switch)"
 done

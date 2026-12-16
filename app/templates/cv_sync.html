@@ -1,0 +1,70 @@
+{% extends "layout.html" %}
+{% import "_page_tabs.html" as page_tabs %}
+{% block title %}Profile — Job Apply{% endblock %}
+{% block content %}
+{# CVSYNC-001 (owner approved 2026-12-13): the profile-sync review — the ONE
+   page the after-save pop-up's "Yes, show me" lands on once the cv_sync job
+   has answered. The validated proposals are a row-list (the app's list
+   standard): old → new plus why, one checkbox per row (ticked = accept,
+   unticked = skip), "Apply accepted" writes ONLY the accepted rows —
+   profile fields through profile_io's writer, the answer bank by exact-text
+   replace — after dating backup copies next to both files. Nothing is
+   written without an accepted row. #}
+<h1>Profile</h1>
+{{ page_tabs.row([
+  {"key": "cvs", "label": "CVs", "href": url_for('profile_page')},
+  {"key": "about", "label": "About you", "href": url_for('profile_about_page')},
+  {"key": "background", "label": "Background", "href": url_for('documents_page')},
+], subtab) }}
+
+{% if banner %}
+  <div class="banner {{ 'ok' if banner.ok else 'warn' }}">
+    <span class="banner-line">{{ banner.message }}</span>
+  </div>
+{% endif %}
+
+<form method="post" action="{{ url_for('profile_cv_sync_apply') }}" autocomplete="off">
+  <div class="card cv-sync-review">
+    <h2>Update your profile and answers?</h2>
+    <p class="note">{{ ai_name }} compared your CV
+      {%- if review.cv_filename %} ({{ review.cv_filename[:-4] if review.cv_filename.lower().endswith('.pdf') else review.cv_filename }})
+      {%- endif %} with your profile and answer bank.</p>
+    {% if review.seconds %}<p class="note">{{ ai_name }} answered in {{ review.seconds }} s.</p>{% endif %}
+    {% if review.dropped %}
+    <p class="note">{{ review.dropped | length }} suggestion{{ 's' if review.dropped | length != 1 }} could not be used — they named fields this sync never changes (salary, search settings, contact data) or quoted text that doesn't match:
+      {%- for d in review.dropped[:3] %} {{ d.reason }}{% if not loop.last %};{% endif %}{% endfor %}
+      {%- if review.dropped | length > 3 %} …{% endif %}</p>
+    {% endif %}
+
+    <div class="row-list" style="--cols: minmax(150px, 230px) minmax(0, 2.2fr) minmax(0, 1.1fr) 70px">
+      <div class="row-list-head"><span>Where</span><span>Change</span><span>Why</span><span>Accept</span></div>
+      {% for prop in review.proposals %}
+      <div class="row-list-row{% if prop.error %} cv-sync-failed{% endif %}">
+        <span class="cv-sync-where" title="{{ prop.where }}">
+          <span class="cv-sync-file">{{ 'Answers' if prop.file == 'qa_bank' else 'Profile' }}</span>
+          <strong>{{ prop.label }}</strong>
+        </span>
+        <span class="cv-sync-change">
+          {% if prop.old %}<span class="cv-change-text cv-change-old">{{ prop.old }}</span>{% endif %}
+          <span class="cv-sync-arrow" aria-hidden="true">→</span>
+          <span class="cv-change-text cv-change-new">{{ prop.new }}</span>
+        </span>
+        <span class="cv-sync-why">{{ prop.why }}</span>
+        <span class="cv-sync-accept">
+          {% if prop.error %}
+          <span class="note cv-sync-error">{{ prop.error }}</span>
+          {% else %}
+          <input type="checkbox" name="accept" value="{{ prop.id }}" checked aria-label="Accept: {{ prop.label }}{% if prop.file == 'qa_bank' %} (answer bank){% endif %}">
+          {% endif %}
+        </span>
+      </div>
+      {% endfor %}
+    </div>
+    <p class="note">Untick a row to skip it. A backup copy of your profile and answers is saved next to the files before anything is written.</p>
+    <div class="actions-row">
+      <button type="submit" class="btn">Apply accepted</button>
+      <button type="submit" class="btn ghost" formaction="{{ url_for('profile_cv_sync_discard') }}">Discard</button>
+    </div>
+  </div>
+</form>
+{% endblock %}

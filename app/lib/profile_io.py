@@ -7,13 +7,40 @@ between that YAML shape and the flat field names used by app/templates/profile.h
 it never talks to the network or shells out (see server.py for the render_templates.py
 subprocess call).
 
-Advanced job_search knobs that the MVP wizard does not expose a UI for (cv_by_title,
-company_blocklist, titles/locations hints, remote_first, workplace_type,
-posted_within_hours, exclude_title_keywords) are written with the same sensible
-defaults profile.template.yaml ships with, or preserved as-is from an existing
-profile.yaml when editing (see load_profile()/build_profile()) so re-saving the form
-never silently drops hand-edited values in those knobs.
+job_search.company_blocklist and job_search.exclude_title_keywords have a UI since
+DONTAPPLY-001 (2026-12-10); since NAV-001 (2026-12-10) it lives on its own page,
+/dashboard/dont-apply (Application Dashboard → "Don't apply to"). The section posts a
+`dont_apply_section=1` marker and build_profile()/validate() then take both lists from
+the form (validate_dont_apply()/apply_dont_apply(), one function each shared with the
+standalone save route); without the marker they are preserved as-is from the existing
+profile.yaml so other callers never wipe them. Since PAGES-001 step 4 (2026-12-10) the
+Profile form ALSO edits the title words ("Jobs you never want to apply to") behind its
+own `exclude_words_section=1` marker — that branch writes ONLY
+exclude_title_keywords, through the same one writer (exclude_keywords_from_form()),
+and always preserves company_blocklist. Since LANG-001 (2026-12-13) the Profile form
+also edits job_search.posting_languages ("Job languages" checkboxes) behind the
+`posting_languages_section=1` marker — same preservation rule, one writer
+(posting_languages_from_form()); nothing ticked removes the key (= no language
+filter). The remaining advanced job_search knobs the MVP wizard does
+not expose a UI for (cv_by_title, titles/locations hints, remote_first, workplace_type,
+posted_within_hours) are written with the same sensible defaults profile.template.yaml
+ships with, or preserved as-is from an existing profile.yaml when editing (see
+load_profile()/build_profile()) so re-saving the form never silently drops hand-edited
+values in those knobs.
+
+Since PORT-001 (a)'s follow-up (2026-12-13) the engine also honours PER-ENTRY
+job_search.search_queries keys (claude_applicator/query_plan.py): enabled (bool,
+default true — false = the scheduled round skips the search, the TL-057 fix),
+max_pages (int, default unlimited) and lang (str, default en), plus any other
+non-form key a hand edit puts on an entry. The Profile form has no input for them
+(owner decides the UI); they ride through load -> form -> save as ONE hidden
+`sq_extra` input per row (JSON, see _encode_entry_extra) so they stay with THEIR
+row through reorder/delete/add — matching by position after edits would pin flags
+onto the wrong search. A save from a form that carries no sq_extra at all (the
+retired onboarding draft, any pre-fix form) writes plain entries — engine defaults.
 """
+import datetime
+import json
 import os
 
 import yaml
@@ -21,6 +48,22 @@ import yaml
 from . import paths
 
 MAX_SEARCH_QUERIES = 6
+
+# LANG-001 (2026-12-13): job_search.posting_languages — the Profile page's "Job
+# languages" checkboxes, ISO 639-1 codes. Meaning for the user: "Only apply to jobs
+# written in these languages that don't require any other language." An unset or
+# empty list = no language filter (the engine applies to posts in any language).
+# Checkbox order is also the SAVE order (a stable sort puts unknown codes — kept
+# from a hand-edited profile, never dropped — in their submitted order at the end).
+# LANG-002 (2026-12-13, owner: "Let's stay with English, German, and Spanish."): the
+# offered checkboxes are ONLY these three. A saved code outside the list (e.g. fr —
+# a checkbox until LANG-002 — or a hand-edited ja) still renders as a ticked extra
+# row and is never dropped; the engine's checker stays language-agnostic.
+POSTING_LANGUAGE_CHOICES = [
+    ("en", "English"),
+    ("de", "German"),
+    ("es", "Spanish"),
+]
 
 TRI_STATE_TRUE = "yes"
 TRI_STATE_FALSE = "no"
@@ -231,9 +274,31 @@ def form_from_profile(profile):
             "location": _clean(q.get("location", "")),
             "filters": q.get("filters", ""),
             "resume": _clean(q.get("resume", "")),
+            # PORT-001 (a) follow-up: the entry's engine flags (enabled/max_pages/lang,
+            # …) as JSON for the row's hidden sq_extra input — the form carries them so
+            # a save neither re-enables a switched-off search nor drops page caps or
+            # languages (the TL-057 fix must survive a Profile save).
+            "extra_json": _encode_entry_extra(q),
         }
         for q in search_queries[:MAX_SEARCH_QUERIES]
     ]
+
+    # "Don't apply to" page (dont_apply.html). YAML parses an unquoted until date (2026-10-15) as a
+    # datetime.date — a <input type="date"> needs the ISO string; empty stays "".
+    f["company_blocklist"] = [
+        {
+            "company": e.get("company") or "",
+            "until": "" if e.get("until") is None else str(e.get("until")),
+            "reason": e.get("reason") or "",
+        }
+        for e in (job_search.get("company_blocklist") or [])
+    ]
+    f["exclude_title_keywords"] = list_to_csv(job_search.get("exclude_title_keywords") or [])
+
+    # LANG-001: the "Job languages" checkboxes read the raw code list; the template
+    # ticks the known codes and renders any other saved code as a ticked extra row
+    # (server passes the precomputed extras — see server.profile_context).
+    f["posting_languages"] = [str(c) for c in (job_search.get("posting_languages") or [])]
 
     return f
 
@@ -306,6 +371,31 @@ def _zip_lists(form, *names):
     return list(zip(*lists)) if lists and lists[0] else []
 
 
+# The four search_queries keys the Profile form has real inputs for; every OTHER key
+# on an entry is an engine/hand-edit flag carried through the form hidden (see
+# _encode_entry_extra). PORT-001 (a) follow-up, 2026-12-13.
+_SQ_KNOWN_KEYS = ("query", "location", "filters", "resume")
+
+
+def _encode_entry_extra(entry):
+    """One search_queries entry's keys beyond the four form fields (enabled,
+    max_pages, lang, any hand-edited extra), as a JSON string for the row's hidden
+    `sq_extra` input. "{}" = no flags (a fresh entry)."""
+    extra = {k: v for k, v in (entry or {}).items() if k not in _SQ_KNOWN_KEYS}
+    return json.dumps(extra, ensure_ascii=False)
+
+
+def _decode_entry_extra(raw):
+    """The inverse: the hidden input's JSON back into a dict — {} for a new row
+    (empty value) or anything unreadable (never trust the browser more than needed).
+    build_profile() never lets these keys override the four form fields."""
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 # What a real run cannot do without — required at save time and never written as a
 # placeholder; see build_profile() below. Until 2026-11-25 this also demanded phone, city,
 # country, nationality and currency. ONBOARD-001 (Luis) reduced it to the three a run
@@ -337,7 +427,106 @@ def validate(form):
         errors.append("Every job search needs a location (a country or a city).")
     if len(filled) > MAX_SEARCH_QUERIES:
         errors.append("Job searches: at most {} entries.".format(MAX_SEARCH_QUERIES))
+    # "Don't apply to" — only judged when its section was actually submitted (the marker
+    # the /dashboard/dont-apply page posts); absent marker = the lists aren't in this form.
+    if form.get("dont_apply_section") == "1":
+        errors.extend(validate_dont_apply(form))
     return errors
+
+
+def validate_dont_apply(form):
+    """The "Don't apply to" rules and messages (DONTAPPLY-001), on their own — shared by
+    validate()'s marker branch above and the standalone /dashboard/dont-apply save."""
+    errors = []
+    rows = [
+        (c.strip(), u.strip(), r.strip())
+        for c, u, r in _zip_lists(form, "bl_company", "bl_until", "bl_reason")
+    ]
+    if any((not company) and (until or reason) for company, until, reason in rows):
+        errors.append("Don't apply to: every company row needs a company name.")
+    for company, until, _reason in rows:
+        if until:
+            try:
+                datetime.date.fromisoformat(until)
+            except ValueError:
+                errors.append(
+                    "Don't apply to: the date for '{}' must be a date (YYYY-MM-DD).".format(company)
+                )
+    return errors
+
+
+def exclude_keywords_from_form(form):
+    """job_search.exclude_title_keywords from a form, by the DONTAPPLY-001 rules:
+    csv_to_list already strips and drops empties; de-duplicate case-insensitively,
+    keeping the first occurrence's original spelling. The ONE writer for BOTH pages
+    that edit the list (PAGES-001 2.2) — apply_dont_apply() (the "Don't apply to"
+    page's marker branch) and build_profile()'s exclude_words_section branch (the
+    Profile page's "Jobs you never want to apply to" field) — so they can never
+    fall out of sync."""
+    keywords_seen = set()
+    exclude_title_keywords = []
+    for keyword in csv_to_list(form.get("exclude_title_keywords") or ""):
+        key = keyword.lower()
+        if key not in keywords_seen:
+            keywords_seen.add(key)
+            exclude_title_keywords.append(keyword)
+    return exclude_title_keywords
+
+
+def posting_languages_from_form(form):
+    """job_search.posting_languages from a form, by the LANG-001 rules (2026-12-13):
+    the Profile page's "Job languages" checkboxes post the codes
+    (form field name: posting_languages). Strip + lowercase (ISO 639-1 codes have one
+    canonical spelling, so a hand-edited `EN` heals to `en` on the next save),
+    de-duplicate, and sort by the checkbox order of POSTING_LANGUAGE_CHOICES — a
+    stable sort, so codes the checkbox list doesn't know keep their submitted order
+    at the end. The ONE writer (same rule as exclude_keywords_from_form()); an empty
+    result means "no language filter" and the caller drops the key entirely."""
+    seen = set()
+    codes = []
+    for value in form.getlist("posting_languages"):
+        code = (value or "").strip().lower()
+        if code and code not in seen:
+            seen.add(code)
+            codes.append(code)
+    order = {code: i for i, (code, _name) in enumerate(POSTING_LANGUAGE_CHOICES)}
+    return sorted(codes, key=lambda code: order.get(code, len(order)))
+
+
+def apply_dont_apply(profile, form):
+    """Applies the two "Don't apply to" lists from the form onto the profile dict — in
+    place AND returned. DONTAPPLY-001 rules: a saved blocklist entry with the same
+    company (case-insensitive) is the base for the new row so any extra keys survive;
+    until empty → YAML null (indefinite), else the typed string; an empty company drops
+    the row. Keywords go through exclude_keywords_from_form() (the one writer the
+    Profile page's field shares, PAGES-001 2.2). Used by build_profile()'s marker
+    branch (below) and by the standalone /dashboard/dont-apply save route."""
+    profile = profile or {}
+    job_search = profile.get("job_search")
+    if not isinstance(job_search, dict):
+        job_search = {}
+    blocklist_by_company = {}
+    for entry in job_search.get("company_blocklist") or []:
+        name = (entry.get("company") or "").strip() if isinstance(entry, dict) else ""
+        if name:
+            blocklist_by_company.setdefault(name.lower(), entry)
+    company_blocklist = []
+    for company, until, reason in _zip_lists(form, "bl_company", "bl_until", "bl_reason"):
+        company = company.strip()
+        if not company:
+            continue
+        # Same company as a saved entry (case-insensitive) → start from a copy of it
+        # so keys the app doesn't edit survive; the three keys below are then set.
+        entry = dict(blocklist_by_company.get(company.lower()) or {})
+        entry["company"] = company
+        until = until.strip()
+        entry["until"] = until or None  # YAML null = indefinite
+        entry["reason"] = reason.strip()
+        company_blocklist.append(entry)
+    job_search["company_blocklist"] = company_blocklist
+    job_search["exclude_title_keywords"] = exclude_keywords_from_form(form)
+    profile["job_search"] = job_search
+    return profile
 
 
 def default_resume_path(existing=None, cv_pool=None):
@@ -404,14 +593,58 @@ def build_profile(form, existing=None, cv_pool=None):
         for key, val in _zip_lists(form, "skillyears_key", "skillyears_val")
         if key.strip()
     }
-    search_queries = [
-        {"query": query.strip(), "location": location.strip(), "filters": filters,
-         "resume": (resume.strip() or resume_file)}
-        for query, location, filters, resume in _zip_lists(
-            form, "sq_query", "sq_location", "sq_filters", "sq_resume"
-        )
-        if query.strip()
-    ][:MAX_SEARCH_QUERIES]
+    sq_rows = _zip_lists(form, "sq_query", "sq_location", "sq_filters", "sq_resume")
+    sq_extras = form.getlist("sq_extra")
+    if len(sq_extras) != len(sq_rows):
+        # Rows that carry no sq_extra at all (the retired onboarding draft, any form
+        # from before the hidden field existed): EVERY row is treated as flag-free —
+        # padding positionally could pin flags onto the wrong row after edits.
+        sq_extras = [""] * len(sq_rows)
+    search_queries = []
+    for (query, location, filters, resume), extra_raw in zip(sq_rows, sq_extras):
+        if not query.strip():
+            continue
+        entry = {"query": query.strip(), "location": location.strip(), "filters": filters,
+                 "resume": (resume.strip() or resume_file)}
+        # PORT-001 (a) follow-up: the row's hidden sq_extra JSON — the engine's
+        # per-entry flags (enabled/max_pages/lang) and any other saved key. Known form
+        # keys can never be overridden by it; a new row's empty JSON adds nothing.
+        for key, value in _decode_entry_extra(extra_raw).items():
+            if key not in _SQ_KNOWN_KEYS:
+                entry[key] = value
+        search_queries.append(entry)
+    search_queries = search_queries[:MAX_SEARCH_QUERIES]
+
+    # "Don't apply to": the two lists the /dashboard/dont-apply page edits. Only taken
+    # from the form when its section was submitted (dont_apply_section=1) — a
+    # build_profile() call without the marker (other callers, or a form from before the
+    # page existed) preserves the saved values instead of silently wiping them.
+    company_blocklist = existing_job_search.get("company_blocklist", [])
+    exclude_title_keywords = existing_job_search.get("exclude_title_keywords", [])
+    if form.get("dont_apply_section") == "1":
+        # One function with the standalone save (NAV-001): apply_dont_apply() computes
+        # both lists onto the existing job_search dict; read them back out of the scratch
+        # copy so build_profile's own profile dict below stays the single write shape.
+        scratch = {"job_search": existing_job_search}
+        apply_dont_apply(scratch, form)
+        company_blocklist = scratch["job_search"]["company_blocklist"]
+        exclude_title_keywords = scratch["job_search"]["exclude_title_keywords"]
+    elif form.get("exclude_words_section") == "1":
+        # PAGES-001 2.2 (2026-12-10): the Profile page's "Jobs you never want to apply
+        # to" field edits ONLY the title words, through the SAME one writer the "Don't
+        # apply to" page uses (exclude_keywords_from_form) — so both pages write the
+        # same list the same way. The company blocklist is that page's list and is
+        # ALWAYS preserved here (the Profile form never carries its rows).
+        exclude_title_keywords = exclude_keywords_from_form(form)
+
+    # LANG-001 (2026-12-13): the Profile form's "Job languages" checkboxes edit
+    # job_search.posting_languages ONLY when their section was submitted
+    # (posting_languages_section=1) — any other save path preserves the saved list
+    # exactly, the same marker rule as dont_apply_section above. An empty result
+    # (nothing ticked) removes the key = no language filter.
+    posting_languages = existing_job_search.get("posting_languages", [])
+    if form.get("posting_languages_section") == "1":
+        posting_languages = posting_languages_from_form(form)
 
     profile = {
         "identity": {
@@ -500,18 +733,26 @@ def build_profile(form, existing=None, cv_pool=None):
         },
         "job_search": {
             "search_queries": search_queries,
-            # Advanced knobs the MVP wizard doesn't expose a form for: keep whatever
-            # was already in profile.yaml (empty defaults for a brand-new profile) so
+            # company_blocklist / exclude_title_keywords come from the "Don't apply to"
+            # page (already decided by the dont_apply_section marker above). The remaining
+            # advanced knobs the MVP wizard doesn't expose a form for: keep whatever was
+            # already in profile.yaml (empty defaults for a brand-new profile) so
             # re-saving the form never clobbers hand-edited values.
             "cv_by_title": existing_job_search.get("cv_by_title", []),
-            "company_blocklist": existing_job_search.get("company_blocklist", []),
+            "company_blocklist": company_blocklist,
             "titles": existing_job_search.get("titles", []),
             "locations": existing_job_search.get("locations", []),
             "remote_first": existing_job_search.get("remote_first", True),
             "workplace_type": existing_job_search.get("workplace_type", "remote"),
             "posted_within_hours": existing_job_search.get("posted_within_hours", 24),
-            "exclude_title_keywords": existing_job_search.get("exclude_title_keywords", []),
+            "exclude_title_keywords": exclude_title_keywords,
+            "posting_languages": posting_languages or [],
         },
         "mail_label": g("mail_label") or "Job Applications",
     }
+    # LANG-001: nothing ticked (or nothing saved) = no language filter — the key is
+    # REMOVED rather than written as an empty list, so profile.yaml stays clean and
+    # the engine's "unset or empty = no filter" reads the same either way.
+    if not profile["job_search"]["posting_languages"]:
+        del profile["job_search"]["posting_languages"]
     return profile
