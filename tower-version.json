@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "notes": "First shared build (2026-12-16): any AI for the test round, database tool on Python 3.12, round summary to PostHog, Keychain fix, install page",
-  "engine": "4dd9fb3e215a9ee0e4f3f1e9e3ddde903cc3c7b0",
-  "date": "2026-12-16T13:20:58Z"
+  "notes": "Monitoring fix: the round summary counts this round's applications correctly (UTC)",
+  "engine": "ddf4e856b6dc2ac983fe73e83857587a28a34b64",
+  "date": "2026-12-17T08:25:36Z"
 }

@@ -206,11 +206,17 @@ def health_apply():
 
 
 def round_counts(start_iso):
-    """Rows this round touched (local 'YYYY-MM-DD HH:MM:SS' strings, as the DB stores them)."""
+    """Rows this round touched. The round's start (health_status.json) is LOCAL time; the DB
+    stores applied_at / status_updated_at in UTC (sqlite datetime('now'), db_rules.py), so the
+    start is converted to UTC first (TL-081: a CET round reported applied 0 instead of 2)."""
     out = {"applied": None, "prepared": None}
     if not start_iso:
         return out
-    since = start_iso.replace("T", " ")[:19]
+    try:
+        since = (datetime.datetime.fromisoformat(start_iso[:19]).astimezone(datetime.timezone.utc)
+                 .strftime("%Y-%m-%d %H:%M:%S"))
+    except ValueError:
+        return out
     db = os.path.join(data_root(), "applications.db")
     if not os.path.isfile(db):
         return out
