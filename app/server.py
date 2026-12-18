@@ -47,7 +47,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fastapi.templating import Jinja2Templates  # noqa: E402
 
 from lib import actions, activity, cv_data, cv_render, cv_sync, jobs, live, llm, onboarding, paths, profile_io, state, usage  # noqa: E402
-from lib import dbschema, friendly, keys as key_store  # noqa: E402
+from lib import credits, dbschema, friendly, keys as key_store  # noqa: E402
 from lib import users  # noqa: E402
 
 # Auto-setup: the database used to need a manual "Initialize" button on the home page.
@@ -2957,16 +2957,15 @@ def _probe_candidates_for_save(provider):
     probes the claude model that fits the api_key method (the saved choice, or the
     recommended default). Every other provider probes exactly the saved choice or
     its APPLICATION_MODELS default — the model a run would run."""
-    if provider == "zai":
-        value = llm.saved_model_choice("zai") or llm.provider_recommended("zai")
-        return llm.model_probe_candidates("zai", value)
+    # Ignore stale model preferences on a new connection. An edit of a
+    # working key should retain the user's chosen model for that method.
+    connected = _provider_states().get(provider, {}).get("connected")
+    value = llm.saved_model_choice(provider) if connected else ""
     if provider == "claude":
-        value = llm.saved_model_choice("claude")
-        if value and not value.startswith(llm.CLAUDE_API_KEY_PREFIX):
-            value = llm.CLAUDE_API_KEY_PREFIX + value
-        return [(value or llm.CLAUDE_API_KEY_DEFAULT_MODEL, "")]
-    value = llm.saved_model_choice(provider) or llm.APPLICATION_MODELS.get(provider) \
-        or llm.provider_recommended(provider) or ""
+        if not value.startswith(llm.CLAUDE_API_KEY_PREFIX):
+            value = llm.CLAUDE_API_KEY_DEFAULT_MODEL
+    else:
+        value = value or llm.provider_recommended(provider) or llm.APPLICATION_MODELS.get(provider)
     return llm.model_probe_candidates(provider, value)
 
 
@@ -3017,31 +3016,14 @@ def _provider_states():
 
 
 def _intelligence_providers():
-    """One row per provider for the Intelligence card, in llm.PROVIDER_ORDER (Z.ai,
-    Claude, Codex (OpenAI), OpenRouter): id, display label, logo (the ONE _ai_badge
-    mapping), its OWN connection status (connected + the muted how + Claude's
-    method), the model value it would run (the saved choice or the recommended
-    default — the radio's data-model, so a switch always posts THAT provider's own
-    model, never the previous one's), the curated model choices for its select
-    (an EMPTY list -> the page renders a free-text model field), whether it can be
-    saved as the AI right now (available: Claude logged in + CLI / a stored key +
-    pi), and in_use (it IS the saved application brain — the BLUE row: the
-    .selected class + the checked radio; ?provider= browsing never moves it)."""
+    """Keep the saved connection, the AI in use and any credit alert independent."""
     states = _provider_states()
-    hints = key_store.hints()
-    brain_id, _brain_model, _option = llm.application_brain()
-    pi_ok = state.pi_cli_path() is not None
+    alerts = credits.alerts()
+    brain_id, _, _ = llm.application_brain()
     out = []
     for pid in llm.PROVIDER_ORDER:
         badge = _ai_badge(pid)
         st_pid = states[pid]
-        if pid == "claude":
-            if st_pid["method"] == "api_key":
-                available = "anthropic" in hints and pi_ok
-            else:
-                available = _claude_login_connected(state.load_state())
-        else:
-            available = pid in hints and pi_ok
         out.append({
             "id": pid,
             "label": _INTELLIGENCE_LABELS[pid],
@@ -3051,11 +3033,10 @@ def _intelligence_providers():
             "how": st_pid["how"],
             "method": st_pid["method"],
             "key_provider": _provider_key_id(pid),
-            "has_key": _provider_key_id(pid) in hints,
+            "credit_alert": alerts.get(pid),
             "model_value": _model_choice_value(pid),
             "choices": llm.provider_model_choices(pid),
-            "available": available,
-            "in_use": brain_id == pid,
+            "in_use": brain_id == pid and st_pid["connected"],
         })
     return out
 
@@ -3076,15 +3057,8 @@ def connections_context(action_name=None, action_result=None, selected_provider=
     # (each with its OWN status), the selected provider's model select and its
     # connect section. ?provider= wins (the browsed provider), else the saved AI,
     # else the first provider (Z.ai) so the page is usable before anything is saved;
-    # ?edit=1 opens the connected provider's Edit options (change the key, remove
-    # it, or switch Claude's method).
-    # The BLUE row (.selected + the checked radio) is ALWAYS the AI in use — the
-    # saved brain (intel_in_use below): browsing never moves it, only a successful
-    # switch does, and a failed switch's re-render keeps the previous AI blue
-    # (nothing was saved). Nothing saved -> no blue row anywhere. Browsing a
-    # provider that is not the AI in use marks that row "viewing" (a neutral
-    # outline, no radio) and the section below names it. The template also reads
-    # intel_in_use from the form's data-in-use (the pageshow reset backs it up).
+    # ?edit=1 changes a key or switches Claude's method. Disconnect is per row.
+    # Browsing is independent of the selected AI. Only a successful POST moves it.
     brain_id, _brain_model, _brain_option = llm.application_brain()
     providers = _intelligence_providers()
     ctx["ai_providers"] = providers
@@ -3140,22 +3114,9 @@ async def connections(request: Request):
 
 @app.post("/connections/application-brain")
 async def connections_application_brain(request: Request):
-    """The Intelligence card's automatic test + save — the route behind BOTH "use
-    this one" (selecting a provider) and a model change. No Save button: the card
-    posts on change, and the probe runs BEFORE anything is saved (BRAIN-003 Stage
-    3b S6): validate -> ONE real call per candidate (llm.model_probe_candidates:
-    Z.ai's bare name is tried on both platforms, the winner names its own) -> only
-    an answered probe stores the choice (llm.set_application_brain, which writes
-    the engine's WORKER/WORKER_MODEL switches every run reads fresh) and records
-    the verdict for THAT model. A failure saves nothing and answers in plain
-    language (ERRORS-001): the raw probe text only goes into the banner's Details.
-    Selecting a provider that fails keeps the previous AI (nothing was saved).
-    The posted model must BELONG to the posted provider (bug G): the form carries
-    model_provider = the provider whose model field was rendered; when `brain`
-    differs (a provider switch — the rendered field held the OLD provider's
-    options), the posted value is discarded and the NEW provider's own saved/
-    recommended model is tested; when they match, a model that is not one of that
-    provider's choices is rejected with a plain message (regression test)."""
+    """Explicit Select or Save model. Check the provider's own saved model on a
+    switch, never a model from a different provider. Only a successful probe can
+    change the engine choice; a failed test leaves the old selection in place."""
     form = await request.form()
     brain = (form.get("brain") or "").strip()
     model_provider = (form.get("model_provider") or "").strip() or brain
@@ -3180,6 +3141,11 @@ async def connections_application_brain(request: Request):
               action_result={"ok": False, "message": _PROBE_BUSY_MESSAGE})
         return _back()
     try:
+        # A stale model form can never trigger a call after disconnect.
+        if "model_provider" in form and brain == model_provider and not _provider_states().get(brain, {}).get("connected"):
+            flash("connections", action_name="application_brain",
+                  action_result={"ok": False, "message": "Connect this provider before choosing a model."})
+            return _back()
         # Each provider's model belongs to that provider: a provider switch posts the
         # rendered field of the OLD provider — discard it, use the new provider's own.
         if brain != model_provider:
@@ -3228,8 +3194,10 @@ async def connections_application_brain(request: Request):
             if previous and previous != brain:
                 fr["message"] += " {} stays as the AI.".format(
                     _INTELLIGENCE_LABELS.get(previous, previous))
-            if brain == "claude" and llm.claude_method() == "login":
-                # the login just failed a real call — the row must not keep saying Connected
+            if any(credits.exhausted(r) for r in reasons):
+                credits.record(brain, True)
+            elif brain == "claude" and llm.claude_method() == "login" and any(
+                    re.search(r"not logged in|please run /login|login expired", r, re.I) for r in reasons):
                 state.update_state(claude_connected=False)
             flash("connections", action_name="application_brain",
                   action_result={"ok": False, "message": fr["message"],
@@ -3237,16 +3205,18 @@ async def connections_application_brain(request: Request):
             return _back()
         model = winner
         option = llm.set_application_brain(brain, model)
+        credits.record(brain, False)
         if brain == "claude":
             # the probe that answered WAS this call — refresh the checked-at stamp
-            state.update_state(claude_probe_checked_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
+            state.update_state(claude_probe_checked_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                               connection_test=None)
         else:
             # record the verdict so the row says connected with THIS model, like a key save
             # does — per provider now: other providers' verdicts stay (their keys stay too)
             results = state.load_state().get("key_test_results") or {}
             results[brain] = {"ok": True, "at": datetime.now().strftime("%Y-%m-%d %H:%M"),
                               "real_call": True, "model": model}
-            state.update_state(key_test_results=results)
+            state.update_state(key_test_results=results, connection_test=None)
         # SYSCHECK-001: the test's real call just answered — same as a key save, ONE
         # probe-tools call now (worker = the run's own harness), verdict kept with the
         # connection. It never undoes the connection this probe just made.
@@ -3340,13 +3310,15 @@ def _claude_login_wait_loop():
                 break
             raw = (result.get("stderr") or result.get("message")
                    or result.get("stdout") or "").strip()
+            if credits.exhausted(raw):
+                break  # The account answered; polling the login cannot replenish credit.
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             time.sleep(min(_LOGIN_WAIT_INTERVAL_S, remaining))
-        model = llm.saved_model_choice("claude") or llm.provider_recommended("claude") \
-            or llm.APPLICATION_MODELS["claude"]
+        model = llm.APPLICATION_MODELS["claude"]
         if result.get("ok"):
+            credits.record("claude", False)
             state.update_state(
                 claude_connected=True,
                 claude_probe_checked_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -3366,10 +3338,14 @@ def _claude_login_wait_loop():
             record = {"ok": True, "status": "answered", "provider": "claude",
                       "model": model, "line": line}
         else:
-            state.update_state(claude_connected=False)
+            if credits.exhausted(raw):
+                credits.record("claude", True)
+            else:
+                state.update_state(claude_connected=False)
             fr = friendly.friendly_error("Claude", raw or "Claude did not answer",
                                          action="connecting to")
-            fr["message"] += " Give it another go with the login button."
+            if not credits.exhausted(raw):
+                fr["message"] += " Give it another go with the login button."
             record = {"ok": False, "status": "failed", "provider": "claude",
                       "model": "", "line": fr["message"], "details": fr["details"]}
         record["at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -3514,9 +3490,10 @@ async def connections_keys_save(request: Request):
                 # (its key stays stored too). Claude's verdict lives under "claude" (the
                 # api_key method reads it there, exactly like llm.application_options).
                 results = state.load_state().get("key_test_results") or {}
+                credits.record(brain_id, False)
                 results[brain_id] = {"ok": True, "at": now,
                                      "real_call": True, "model": model}
-                state.update_state(key_test_results=results)
+                state.update_state(key_test_results=results, connection_test=None)
                 # BRAIN-003: answering IS the decision — this provider becomes the AI for
                 # applications (the previous active AI simply stops being the choice; its
                 # key and verdict stay for switching back). An unreplaceable older choice
@@ -3553,7 +3530,11 @@ async def connections_keys_save(request: Request):
                 _verdict_rollback()
                 fr = friendly.friendly_error(card_label, " — ".join(reasons) or "it did not answer",
                                              action="connecting to")
-                if provider == "zai":
+                if any(credits.exhausted(r) for r in reasons):
+                    if not had_key:
+                        credits.record(brain_id, True)
+                    fr["message"] = "{} is out of credits. Top up and try again.".format(card_label)
+                elif provider == "zai":
                     fr["message"] = ("{} did not accept this key on either platform — check it and paste it again. "
                                      "For a pay-per-token key use OpenRouter.").format(card_label)
                 if before:
@@ -3563,6 +3544,8 @@ async def connections_keys_save(request: Request):
                 key_store.restore(before)
                 _verdict_rollback()
                 fr = friendly.friendly_error(card_label, test["message"], action="saving your key for")
+                if not had_key and credits.exhausted(test["message"]):
+                    credits.record(brain_id, True)
                 result = {"ok": False, "message": fr["message"], "details": fr["details"]}
             # one key_save event carrying the FINAL outcome (persisted or rolled back)
             # — never the intermediate mechanical write (CM review, 2026-11-08).
@@ -3582,42 +3565,69 @@ async def connections_keys_save(request: Request):
         _PROBE_LOCK.release()
 
 
-@app.post("/connections/keys/remove")
-async def connections_keys_remove(request: Request):
-    """Remove a stored key (the button says Remove; the route keeps its name). When it
-    was the AI for applications the choice is cleared — run_config is NOT touched, so
-    a round stops at its step 0a with the reason (fail closed). Claude's key lives
-    under the provider id "anthropic"; removing it clears Claude's saved choice too
-    (and its verdict — the api_key method reads that record). Other providers' keys
-    and verdicts stay."""
+@app.post("/connections/credits/dismiss")
+async def connections_dismiss_credit(request: Request):
     form = await request.form()
-    provider = (form.get("provider") or "").strip()
-    brain_id = "claude" if provider == "anthropic" else provider
-    if provider not in key_store.hints():
-        activity.log_event("action", name="key_remove", ok=False, provider=provider, cleared=False,
-                           reason="no key stored under that name")
-        flash("connections", action_name="key_remove",
-              action_result={"ok": False, "message": "No key is stored under that name."})
-        return redirect("connections", "#intelligence", query="?provider={}".format(brain_id))
-    label = _INTELLIGENCE_LABELS.get(brain_id) or key_store.PROVIDERS[provider]["label"]
-    key_store.remove_key(provider)
-    cleared = False
-    if state.load_state().get("application_brain") == brain_id:
-        state.update_state(application_brain=None, application_model=None)
-        cleared = True
-    results = state.load_state().get("key_test_results") or {}
-    if provider == "anthropic" and llm.claude_method() == "api_key":
-        results.pop("claude", None)
-    elif brain_id in results:
-        results.pop(brain_id, None)
-    if results != (state.load_state().get("key_test_results") or {}):
-        state.update_state(key_test_results=results)
-    activity.log_event("action", name="key_remove", ok=True, provider=provider, cleared=cleared)
-    message = "{} key removed.".format(label)
-    if cleared:
-        message += " It was the AI for applications — connect another AI to fill in applications again."
-    flash("connections", action_name="key_remove", action_result={"ok": True, "message": message})
-    return redirect("connections", "#intelligence", query="?provider={}".format(brain_id))
+    pid, token = form.get("brain"), form.get("event")
+    if pid in llm.PROVIDER_ORDER and token and credits.alerts().get(pid) == token:
+        dismissed = dict(state.load_state().get("dismissed_credits") or {})
+        dismissed[pid] = token
+        state.update_state(dismissed_credits=dismissed)
+    return redirect("connections", "#intelligence")
+
+
+@app.post("/connections/disconnect")
+@app.post("/connections/keys/remove", name="connections_keys_remove")
+async def connections_disconnect(request: Request):
+    """Disconnect a single key or detach the Claude login from JobApply only.
+    Keep the old key-removal URL for previously rendered pages."""
+    form = await request.form()
+    old_key = (form.get("provider") or "").strip()
+    brain = ("claude" if old_key == "anthropic" else old_key) or form.get("brain")
+    if brain not in llm.PROVIDER_ORDER:
+        return redirect("connections", "#intelligence")
+    label = _INTELLIGENCE_LABELS[brain]
+
+    def back(ok, message):
+        flash("connections", action_name="key_remove", action_result={"ok": ok, "message": message})
+        return redirect("connections", "#intelligence", query="?provider=" + brain)
+
+    # A probe can restore a snapshot on failure. Never race it or a pending login.
+    if _CONN_TEST["running"] or not _probe_try_begin():
+        return back(False, _PROBE_BUSY_MESSAGE)
+    try:
+        method = llm.claude_method() if brain == "claude" else "api_key"
+        if ("api_key" if old_key else form.get("method")) != method:
+            return back(False, "The connection changed. Check the current method and try again.")
+        provider = _provider_key_id(brain)
+        st = state.load_state()
+        if method == "api_key" and provider not in key_store.hints():
+            return back(False, "No key is stored under that name.")
+        if method == "login" and not st.get("claude_connected"):
+            return back(False, "Claude is already disconnected.")
+        changes = {}
+        selected = llm._current_id(st.get("application_brain") or "") == brain
+        if selected:
+            # Scheduled jobs read run_config even with the UI closed. An empty
+            # WORKER would silently default to Claude; use an explicit refusal.
+            actions.set_run_config_keys({"WORKER": "disconnected", "WORKER_MODEL": "disconnected"})
+            changes.update(application_brain=None, application_model=None)
+        if method == "api_key":
+            key_store.remove_key(provider)
+            results = llm._legacy_mapped(st.get("key_test_results") or {})
+            results.pop(brain, None)
+            changes.update(key_test_results=results)
+        if brain == "claude":
+            changes.update(claude_connected=False, claude_tools=None,
+                           claude_probe_checked_at=None, connection_test=None)
+        state.update_state(**changes)
+        activity.log_event("action", name="key_remove", ok=True, provider=provider, cleared=selected)
+        message = label + (" key removed." if method == "api_key" else " disconnected from JobApply.")
+        if selected:
+            message += " Select or connect another AI before the next run."
+        return back(True, message)
+    finally:
+        _PROBE_LOCK.release()
 
 
 # ------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "notes": "Monitoring fix: the round summary counts this round's applications correctly (UTC)",
-  "engine": "ddf4e856b6dc2ac983fe73e83857587a28a34b64",
-  "date": "2026-12-17T08:25:36Z"
+  "notes": "Connections: select or disconnect a saved AI, verify before choosing a model, and dismiss out-of-credit warnings.",
+  "engine": "2d67fc65d17a8469a855dc2a670439d18099f94f",
+  "date": "2026-12-18T10:00:47Z"
 }

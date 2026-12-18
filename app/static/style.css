@@ -489,86 +489,61 @@ h1 + .card { margin-top: 4px; }
 .conn-side-text { font-weight: 600; font-size: 14px; min-width: 0; }
 .conn-side .spinner { flex-shrink: 0; }
 
-/* The provider choice: radio cards on one grid (2 × 2 on the content column, one
-   column narrow). The checked/blue card is THE AI IN USE (the saved brain) — the
-   one place the accent border is allowed (the One Blue Rule); it never moves on
-   browsing, only a successful switch moves it, and nothing saved means no blue.
-   A browsed row that is not in use takes the neutral "viewing" outline instead —
-   no blue fill, no checked radio. */
-.conn-prov-field { margin-bottom: 14px; }
+/* Green marks the active AI. Browsing a connection never changes the selection. */
 .prov-list {
   display: grid;
-  /* RESP-001: fluid — two cards per row at the 960px minimum (as before),
-     more per row as the window grows. */
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
   gap: 10px;
+  margin: 14px 0 8px;
 }
 .prov-option {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px 12px;
+  min-width: 0;
+  padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  cursor: pointer;
-  min-width: 0;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.prov-option:hover { background: var(--panel-2); }
-.prov-option input { width: auto; min-height: 0; margin: 0; flex-shrink: 0; accent-color: var(--accent); }
-.prov-option img { flex-shrink: 0; }
-.prov-name {
-  font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.prov-option.selected { border-color: var(--accent); background: var(--accent-tint); }
-.prov-option.viewing { border: 1.5px solid var(--input-border); }
-
-/* Each provider row carries its OWN status on the right (the owner's design B):
-   the done mark + "Connected" over the muted how ("with API key" / "with your
-   account"), or the muted "Not connected". */
-.prov-status {
+.prov-option.selected { border-color: var(--ok); background: var(--ok-tint); }
+.prov-option.viewing { border-color: var(--input-border); }
+.prov-head, .prov-actions, .prov-credit {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 1px;
-  margin-left: auto;
-  min-width: 0;
-}
-.prov-status-main {
-  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--ok);
+  flex-wrap: wrap;
+  gap: 6px 9px;
 }
-.prov-mark {
-  width: 14px;
-  height: 14px;
-  border-radius: 999px;
-  background: var(--ok);
-  color: #fff;
+.prov-details { margin-right: auto; color: var(--text); font-weight: 600; text-decoration: none; }
+.prov-details:hover { text-decoration: underline; }
+.prov-head form, .prov-actions form { margin: 0; }
+.prov-head .prov-select, .prov-selected {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
+  min-width: 88px;
+  min-height: 32px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 20px;
 }
-.prov-mark svg { width: 9px; height: 9px; }
-.prov-status-how,
-.prov-status-none {
-  font-size: 12px;
+.prov-head .btn.prov-select { background: var(--panel-2); color: var(--text); border-color: var(--input-border); }
+.prov-head .btn.prov-select:hover { background: var(--border); }
+.prov-selected { background: #057642; color: white; }
+.prov-actions, .prov-credit {
+  margin-top: 8px;
+  justify-content: space-between;
   color: var(--muted);
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 13px;
 }
-
-.conn-model { margin-bottom: 0; }
+.prov-link {
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.prov-link:hover, .prov-credit { color: var(--bad); }
+.prov-credit { border-top: 1px solid var(--border); padding-top: 6px; }
+.conn-model { margin-bottom: 10px; }
 
 /* The browsed provider's section heading — the row above is only "viewing" (not
    the AI in use), so this names whose connect/Edit section it is, owner-plain:

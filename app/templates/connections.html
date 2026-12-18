@@ -99,20 +99,7 @@
   {% endif %}
 </div>
 
-{# 3.2 Intelligence (PAGES-001 step 3 rework, owner design 2026-12-10) — THE one AI
-   JobApply uses for every part. The title row carries NO status (each provider row
-   shows its own); the four provider rows each show THEIR OWN connection status on
-   the right; BLUE (the .selected class + the checked radio) ALWAYS marks THE AI IN
-   USE — the saved application brain. It never moves on ?provider= browsing: only a
-   successful switch (a CONNECTED provider whose automatic test answers) moves it,
-   and nothing saved means no blue row. Browsing a provider that is not in use (to
-   connect or Edit it) marks that row "viewing" — a neutral outline, no radio — and
-   the section below names it ("Connect Codex (OpenAI)"); below it the model select
-   (recommended preselected when nothing is saved). No manual test button: every test is automatic and runs
-   BEFORE anything is saved (BRAIN-003) — connecting, an Edit change, a model
-   change, selecting an already-connected provider; failures answer in plain
-   language with the raw text only in Details (ERRORS-001). The title row's spinner
-   appears only while the Claude login waiter quietly tests in the background. #}
+{# Connecting verifies and selects the recommended model. Browsing is GET-only. #}
 <div class="card" id="intelligence">
   <div class="card-head">
     <h2>Intelligence</h2>
@@ -133,43 +120,67 @@
                      None) }}
   {% endif %}
 
-  {# autocomplete="off" + data-in-use: a browser re-checks radios on a Back/bfcache
-     restore no matter what the server sent — the pageshow handler in the page's
-     script re-derives every radio AND the .selected class from data-in-use (the
-     server-rendered AI in use), so radio and blue highlight can never disagree. #}
-  <form method="post" action="{{ url_for('connections_application_brain') }}" id="ai-form"
-        autocomplete="off" data-in-use="{{ intel_in_use or '' }}">
-    <fieldset class="mode-field conn-prov-field">
-      <legend>Provider</legend>
-      <div class="prov-list">
-        {% for p in ai_providers %}
-        <label class="prov-option{{ ' selected' if p.id == intel_in_use }}{{ ' viewing' if intel_viewing and p.id == intel_selected }}">
-          <input type="radio" name="brain" value="{{ p.id }}"
-                 data-available="{{ '1' if p.available else '0' }}"
-                 data-model="{{ p.model_value }}"
-                 {{ 'checked' if p.id == intel_in_use }}>
-          {% if p.logo %}<img class="{{ p.logo_class }}" src="{{ url_for('static', path='logos/' ~ p.logo) }}?v={{ static_version }}" alt="" width="18" height="18">{% endif %}
-          <span class="prov-name">{{ p.label }}</span>
-          <span class="prov-status">
-            {% if p.connected %}
-            <span class="prov-status-main"><span class="prov-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Connected</span>
-            <span class="prov-status-how">{{ p.how }}</span>
-            <span class="vh">Done</span>
-            {% else %}
-            <span class="prov-status-none">Not connected</span>
-            <span class="vh">Not done</span>
-            {% endif %}
-          </span>
-        </label>
-        {% endfor %}
+  <p class="note">JobApply uses one AI at a time. Selecting another keeps your saved connections.</p>
+  <div class="prov-list">
+    {% for p in ai_providers %}
+    <article class="prov-option{{ ' selected' if p.in_use }}{{ ' viewing' if intel_viewing and p.id == intel_selected }}" data-provider="{{ p.id }}">
+      <div class="prov-head">
+        {% if p.logo %}<img class="{{ p.logo_class }}" src="{{ url_for('static', path='logos/' ~ p.logo) }}?v={{ static_version }}" alt="" width="18" height="18">{% endif %}
+        <a class="prov-details" href="{{ url_for('connections') }}?provider={{ p.id }}#intelligence" aria-label="Manage {{ p.label }}"><span class="prov-name">{{ p.label }}</span></a>
+        {% if p.in_use %}
+        <span class="prov-selected" aria-current="true">Selected</span>
+        {% elif p.connected %}
+        <form method="post" action="{{ url_for('connections_application_brain') }}" data-test-provider="{{ p.label }}">
+          <input type="hidden" name="brain" value="{{ p.id }}">
+          <button type="submit" class="btn small ghost prov-select" aria-label="Select {{ p.label }}">Select</button>
+        </form>
+        {% else %}
+        <a class="btn small ghost prov-select" href="{{ url_for('connections') }}?provider={{ p.id }}#intelligence" aria-label="Connect {{ p.label }}">Connect</a>
+        {% endif %}
       </div>
-    </fieldset>
+      <div class="prov-actions">
+        {% if p.connected %}
+        <span><span class="prov-status-main">Connected</span> {{ p.how }}</span>
+        <form method="post" action="{{ url_for('connections_disconnect') }}">
+          <input type="hidden" name="brain" value="{{ p.id }}">
+          <input type="hidden" name="method" value="{{ 'login' if p.id == 'claude' and p.method == 'login' else 'api_key' }}">
+          <button type="submit" class="prov-link" aria-label="Disconnect {{ p.label }}">Disconnect</button>
+        </form>
+        {% else %}
+        <span class="prov-status-none">Not connected</span>
+        {% endif %}
+      </div>
+      {% if p.credit_alert %}
+      <form class="prov-credit" method="post" action="{{ url_for('connections_dismiss_credit') }}">
+        <input type="hidden" name="brain" value="{{ p.id }}">
+        <input type="hidden" name="event" value="{{ p.credit_alert }}">
+        <strong role="status">Out of credits</strong>
+        <button type="submit" class="prov-link" aria-label="Dismiss {{ p.label }} credit warning">Dismiss</button>
+      </form>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% if ai_providers | selectattr('connected') | list %}
+  <p class="note">Disconnect removes that provider’s saved key from JobApply. Account logins stay signed in outside the app.</p>
+  {% endif %}
 
-    {# The model — chosen HERE, nowhere else (owner answer 3). A curated list where
-       the app knows one (the recommended row marked, preselected when nothing is
-       saved; Z.ai shows only model names — the platform is picked by the probe and
-       never shown), a text field with an example where it doesn't (OpenRouter). A
-       model change posts back and is tested automatically before it saves. #}
+  {# The spinner shown while a connect/model/switch test runs (the page's JS reveals
+     it on submit — the POST answers when the test ends; one at a time, the server
+     serializes the probes). #}
+  <p class="conn-testing" id="conn-testing" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="conn-testing-text" aria-live="polite">Testing…</span>
+  </p>
+
+  <hr class="section-divider">
+
+  <h3 class="conn-viewing-head">{{ intel.label if intel.connected else 'Connect ' ~ intel.label }}</h3>
+  {% if intel.connected and not edit_mode %}
+  <form method="post" action="{{ url_for('connections_application_brain') }}" id="ai-form"
+        autocomplete="off" data-test-provider="{{ intel.label }}">
+    <input type="hidden" name="brain" value="{{ intel.id }}">
+    <input type="hidden" name="model_provider" value="{{ intel.id }}">
     <div class="field conn-model">
       <label for="ai-model">Model</label>
       {% if intel.choices %}
@@ -183,33 +194,11 @@
              placeholder="openrouter/z-ai/glm-5.3-flash" autocomplete="off" spellcheck="false">
       {% endif %}
     </div>
-    {# The provider whose model field this is — the server uses it to tell a model
-       change from a provider switch (a switch must never post the old provider's
-       model; bug G, owner screenshot 2026-12-10). #}
-    <input type="hidden" name="model_provider" value="{{ intel.id }}">
-    <noscript><div class="actions-row"><button type="submit" class="btn small secondary">Save</button></div></noscript>
+    <div class="actions-row">
+      <button type="submit" class="btn small secondary">{{ 'Save model' if intel.in_use else 'Select with this model' }}</button>
+      <span class="note">Saving tests the model. If the test fails, your selection stays the same.</span>
+    </div>
   </form>
-
-  {# The spinner shown while a connect/model/switch test runs (the page's JS reveals
-     it on submit — the POST answers when the test ends; one at a time, the server
-     serializes the probes). #}
-  <p class="conn-testing" id="conn-testing" hidden>
-    <span class="spinner" aria-hidden="true"></span>
-    <span id="conn-testing-text" aria-live="polite">Testing…</span>
-  </p>
-
-  <hr class="section-divider">
-
-  {# The selected provider's way(s) to connect — the owner's design C/D:
-     connected -> ONE "Connected with …" line + Edit; not connected -> the connect
-     options side by side ("Add an API key" for every provider, "Log in with your
-     account" only for Claude). Connecting = save + ONE automatic test; pass ->
-     connected and it becomes the AI in use; fail -> not saved, plain error.
-     While a provider is only VIEWED (not the AI in use) the heading names it. #}
-  {% if intel_viewing %}
-  <h3 class="conn-viewing-head">{{ 'Connect ' ~ intel.label if not intel.connected else intel.label }}</h3>
-  {% endif %}
-  {% if intel.connected and not edit_mode %}
   <div class="actions-row conn-connected-row">
     <span class="conn-connected-line">{{ 'Connected with API key' if intel.how == 'with API key' else 'Connected with your Claude account' }}</span>
     <a class="btn small ghost" href="{{ url_for('connections') }}?provider={{ intel.id }}&amp;edit=1#intelligence">Edit</a>
@@ -217,7 +206,7 @@
   {% else %}
   {% set key_pid = intel.key_provider %}
   {% if edit_mode %}
-  <p class="note conn-edit-note">Change the key, remove it{% if intel.id == 'claude' %}, or switch how Claude connects{% endif %} — every change is tested before it saves.</p>
+  <p class="note conn-edit-note">Change the key{% if intel.id == 'claude' %}, or switch how Claude connects{% endif %} — every change is tested before it saves.</p>
   {% endif %}
 
   {% if intel.id == 'claude' and not claude_cli %}
@@ -255,12 +244,6 @@
                placeholder="Your {{ intel.label }} API key" aria-label="{{ intel.label }} API key">
         <button type="submit" class="btn small secondary">Save</button>
       </form>
-      {% if edit_mode and intel.has_key %}
-      <form method="post" action="{{ url_for('connections_keys_remove') }}">
-        <input type="hidden" name="provider" value="{{ key_pid }}">
-        <button type="submit" class="btn small ghost" aria-label="Remove the {{ intel.label }} API key">Remove key</button>
-      </form>
-      {% endif %}
     </div>
     <p class="note">The new key is tested with one real call as it saves — a key that fails is not kept.</p>
   </div>
@@ -275,7 +258,7 @@
         <button type="submit" class="btn small secondary">Save</button>
       </form>
     </div>
-    <p class="note">The key is tested with one real call as it saves — a key that fails is not kept.</p>
+    <p class="note">Save tests the recommended model first. If it answers, this AI is selected and you can change models.</p>
   </div>
   {% elif intel.id == 'claude' and edit_mode %}
   <div class="field conn-key-field">
@@ -401,84 +384,22 @@
 
 {% block scripts %}
 <script>
-// The Intelligence card's provider form. BLUE = the AI in use, always: the server
-// renders .selected + the checked radio from the SAVED brain (?provider= browsing
-// never moves them), and the pageshow handler re-derives both from the form's
-// data-in-use — a browser's Back/bfcache form restore re-checks whatever radio was
-// touched last, and this is what keeps radio and highlight together. Picking a
-// provider that CAN run now posts at once (BRAIN-003: tested before it saves — the
-// posted model belongs to THAT provider via model_provider/data-model, never the
-// previously rendered one). Picking one that can't (no key / Claude not logged in)
-// only OPENS that provider's connect section — navigated with location.replace so
-// browsing never piles up history entries. Changing the model posts at once.
-// Without JS the noscript Save button posts the same form.
+// Only explicit save/select actions test a provider. No requests on field changes.
 (function () {
-  var form = document.getElementById('ai-form');
-  if (!form) return;
   var card = document.getElementById('intelligence');
-  var inUse = form.getAttribute('data-in-use') || '';
-
-  // Radio + .selected follow the server-rendered AI in use — on EVERY pageshow
-  // (first load and bfcache restores alike), so a restored form state can never
-  // disagree with the blue row.
-  function syncToInUse() {
-    var radios = form.querySelectorAll('input[name="brain"]');
-    for (var i = 0; i < radios.length; i++) {
-      var r = radios[i];
-      var isUse = r.value === inUse;
-      if (r.checked !== isUse) { r.checked = isUse; }
-      var row = r.closest('.prov-option');
-      if (row) { row.classList.toggle('selected', isUse); }
-    }
-  }
-  window.addEventListener('pageshow', syncToInUse);
-
-  // The provider a POST will test: the radio just clicked (a switch), else the
-  // browsed provider whose section is rendered (the model_provider hidden field
-  // names it — a key save or model change tests THAT one, not the blue row).
-  var picked = null;
-
-  // While a POST runs: the card's shared spinner + "Testing <provider>…" and the
-  // form buttons disabled (one test at a time — the server serializes the probes).
-  function revealTesting() {
-    var line = document.getElementById('conn-testing');
-    if (!line) return;
-    var mp = form.querySelector('input[name="model_provider"]');
-    var id = picked || (mp ? mp.value : '');
-    var radio = id && card && card.querySelector('input[name="brain"][value="' + id + '"]');
-    var name = radio && radio.closest('.prov-option').querySelector('.prov-name');
-    var who = (name && name.textContent.trim()) || 'the connection';
-    document.getElementById('conn-testing-text').textContent = 'Testing ' + who + '…';
+  var line = document.getElementById('conn-testing');
+  card.addEventListener('submit', function (e) {
+    var form = e.target;
+    var provider = form.dataset.testProvider;
+    if (!provider && !form.matches('.key-form, .conn-connect-option')) return;
+    document.getElementById('conn-testing-text').textContent =
+      'Testing ' + (provider || {{ intel_label | tojson }}) + '…';
     line.hidden = false;
-    var forms = card.querySelectorAll('form');
-    for (var i = 0; i < forms.length; i++) {
-      var buttons = forms[i].querySelectorAll('button');
-      for (var j = 0; j < buttons.length; j++) { buttons[j].disabled = true; }
-    }
-  }
-
-  form.addEventListener('change', function (e) {
-    var t = e.target;
-    if (t && t.name === 'brain') {
-      if (t.getAttribute('data-available') !== '1') {
-        picked = null;
-        window.location.replace('{{ url_for("connections") }}?provider=' +
-          encodeURIComponent(t.value) + '#intelligence');
-        return;
-      }
-      picked = t.value;
-    } else {
-      picked = null;
-    }
-    revealTesting();
-    form.submit();  // no submit event fires on .submit() — reveal above
+    card.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
   });
-  // The card's button forms (key save / Edit / Claude login) DO fire submit —
-  // they test the browsed provider, so picked stays null and the label follows
-  // model_provider.
-  if (card) {
-    card.addEventListener('submit', function () { revealTesting(); });
-  }
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted) window.location.reload();
+  });
 })();
 </script>
 <script>

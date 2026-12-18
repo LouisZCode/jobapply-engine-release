@@ -225,7 +225,8 @@
 #                         and never a full error body (a ≤60-char code/phrase only).
 #                         Kinds — auth is the NOT-retryable one, the wrapper may wait
 #                         and retry on the other five:
-#                           rate_limit    429, Z.ai code 1302/1303-style, "rate limit"
+#                           no_credit     explicit billing / balance errors (including Z.ai 1113)
+#                           rate_limit    other 429, Z.ai code 1302/1303-style, "rate limit"
 #                           overloaded    529 / "overloaded"
 #                           server_error  5xx / server-error words; ALSO the bucket for
 #                                         a provider error whose words match nothing
@@ -751,7 +752,7 @@ _probe_scrub() {
 # coming back, and let's know why" — and the probes reuse the same classifier in
 # _probe_fail_line. See the header's API block for the full contract: ONE line
 # "<kind>\t<plain reason>" when the run ENDED on the provider, nothing otherwise,
-# rc 0 both ways; kinds rate_limit | overloaded | server_error | timeout | network
+# rc 0 both ways; kinds no_credit | rate_limit | overloaded | server_error | timeout | network
 # | auth (auth NOT retryable); the LAST events decide, so a recovered retry never
 # counts; keys scrub out, error bodies stay out.
 
@@ -793,7 +794,12 @@ PI_TYPES = frozenset((
 
 # The six kinds, each with its trigger patterns; LIST ORDER = PRIORITY when one
 # message matches several (429 before the 5xx fallback, 401/403 before "api error").
+CREDIT_ERROR = re.compile(
+    r'\b402\b|"code"\s*:\s*"?1113\b|insufficient[_ ](?:balance|credits?|quota)'
+    r'|out of credits?|credit balance is too low|no resource package|billing_hard_limit_reached'
+    r'|credits? (?:depleted|exhausted)|\[no_credit\]', re.I)
 PATTERNS = (
+    ("no_credit", CREDIT_ERROR),
     ("auth", re.compile(
         r"\b40[13]\b|invalid[ _-]?(?:x-?api|api)[ _-]?key|unauthorized|"
         r"authentication[ _-]?(?:error|failed)|invalid_api_key|login expired|"
@@ -817,6 +823,7 @@ PATTERNS = (
 )
 
 KIND_WORDS = {
+    "no_credit": "out of credits",
     "auth": "auth error",
     "rate_limit": "rate limit",
     "overloaded": "overloaded",
@@ -964,6 +971,9 @@ pos, kind, frag = best
 # code and the words live on the same line; a code elsewhere is another story).
 line_start = raw.rfind("\n", 0, pos) + 1
 line_of = raw[line_start:pos + 4000].split("\n", 1)[0]
+# A billing error may also be wrapped in HTTP 429. Use only the winning line.
+if CREDIT_ERROR.search(line_of):
+    kind, frag = "no_credit", "out of credits"
 emit(kind, "AI provider", status_of(line_of) or frag)
 PY
 }

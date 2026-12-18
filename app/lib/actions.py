@@ -348,7 +348,9 @@ def launch_linkedin_chrome():
 def probe_claude():
     if test_mode():
         return _stub("claude CLI probe", 'claude -p "reply with exactly: ok"')
-    return _run(["claude", "-p", "reply with exactly: ok"], timeout=60)
+    from . import llm
+    return _run(["claude", "-p", "--model", llm.APPLICATION_MODELS["claude"],
+                 "reply with exactly: ok"], timeout=60)
 
 
 # BRAIN-003: this Mac ships neither `timeout` nor `gtimeout`, so worker_lib.sh cannot
