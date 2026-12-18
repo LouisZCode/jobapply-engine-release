@@ -1,6 +1,6 @@
 {
-  "version": "0.1.0",
-  "notes": "Connections: select or disconnect a saved AI, verify before choosing a model, and dismiss out-of-credit warnings.",
-  "engine": "2d67fc65d17a8469a855dc2a670439d18099f94f",
-  "date": "2026-12-18T10:00:47Z"
+  "version": "0.1.1",
+  "notes": "JobApply 0.1.1 adds Restart now and Later for engine updates. Download the new Mac app once to get these reminders.",
+  "engine": "47df279e64527d4fe5c408bab7810b42455928a5",
+  "date": "2026-12-18T10:35:28Z"
 }
