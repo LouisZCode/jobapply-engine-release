@@ -33,10 +33,66 @@
   {% endfor %}
 </div>
 
-{# RESP-001: the three independent cards rearrange fluidly — stacked at the 960px
+{# RESP-001: the independent cards rearrange fluidly — stacked at the 960px
    window minimum, side by side as the window grows (the .card-grid auto-fit grid;
    DOM order unchanged). The system check stays the page's full-width footer. #}
 <div class="card-grid">
+<div class="card">
+  <section id="daily-run" aria-labelledby="daily-run-title">
+    <div class="card-head">
+      <h2 id="daily-run-title">Daily run</h2>
+      <a href="{{ url_for('schedule_page') }}">Edit schedule</a>
+    </div>
+    <p class="daily-time">
+      {% if status.schedule_installed %}Every day at <strong>{{ daily.time }}</strong>
+      {% else %}Automatic runs off <span class="note">· Saved time {{ daily.time }}</span>{% endif %}
+    </p>
+    <div class="daily-facts">
+      <strong class="daily-mode {{ daily.mode }}">{{ daily.mode | capitalize }}</strong>
+      <span>Up to {{ daily.limit }} application{{ 's' if daily.limit != 1 }} per run{% if daily.cap %} · {{ daily.cap }} per 24 hours{% endif %}</span>
+      {% if daily.model %}<span>{{ daily.model }}</span>{% endif %}
+    </div>
+    {% if daily.searches %}
+      <details class="daily-searches">
+        <summary>{{ daily.searches|length }} LinkedIn search{{ 'es' if daily.searches|length != 1 }}<span> · {{ daily.searches[0] }}{% if daily.searches|length > 1 %} +{{ daily.searches|length - 1 }} more{% endif %}</span></summary>
+        <ul>{% for label in daily.searches %}<li>{{ label }}</li>{% endfor %}</ul>
+      </details>
+    {% endif %}
+    {% if daily_run_error %}<div class="banner bad" role="alert">{{ daily_run_error }}</div>{% endif %}
+    {% set blocked = round_busy or not ready or daily.error %}
+    <p class="note" id="daily-note">
+      {% if round_busy %}Wait for the current job to finish.
+      {% elif not ready %}Finish setup to run now.
+      {% elif daily.error %}{{ daily.error }}
+      {% elif daily.mode == 'live' %}This run submits real applications. Your schedule stays unchanged.
+      {% else %}Prepare fills out applications without submitting them.{% endif %}
+    </p>
+    <form method="post" action="{{ url_for('run_now') }}" class="actions-row" id="daily-form">
+      <input type="hidden" name="snapshot" value="{{ daily.token }}">
+      {% if daily.mode == 'live' %}
+        <button type="button" class="btn" aria-describedby="daily-note" aria-haspopup="dialog"
+                onclick="document.getElementById('confirm-daily').showModal()" {{ 'disabled' if blocked }}>Run now</button>
+        <dialog id="confirm-daily" aria-labelledby="confirm-title" aria-describedby="confirm-description">
+          <h2 id="confirm-title">Start a Live run now?</h2>
+          <p id="confirm-description">JobApply will submit up to {{ daily.limit }} real application{{ 's' if daily.limit != 1 }} using {{ daily.model }}, within your 24-hour limit.</p>
+          <p class="note">{% if status.schedule_installed %}Your daily run stays set for {{ daily.time }}.{% else %}Automatic runs will stay off.{% endif %}</p>
+          <div class="actions-row">
+            <button type="button" class="btn secondary" autofocus onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="btn" name="confirm_live" value="yes" {{ 'disabled' if blocked }}>Start Live run</button>
+          </div>
+        </dialog>
+      {% else %}
+        <button type="submit" class="btn" aria-describedby="daily-note" {{ 'disabled' if blocked }}>Run now</button>
+      {% endif %}
+    </form>
+  </section>
+  {% if job_status.name == 'daily_run' %}
+    {% set panel_names = ['daily_run'] %}
+    {% set panel_back = 'home' %}
+    {% include "_job_panel.html" %}
+  {% endif %}
+</div>
+
 <div class="card">
   {% if ready %}
     <div class="ready-row"><span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span> Ready to run</div>
@@ -51,9 +107,9 @@
       <li>Profile: {{ run_details.profile_label }}</li>
     </ul>
     <form method="post" action="{{ url_for('run_test') }}">
-      <button type="submit" class="btn" {{ 'disabled' if job_status.running }}>Run a test now</button>
+      <button type="submit" class="btn secondary" {{ 'disabled' if round_busy or daily.mode == 'live' }}>Run a test now</button>
     </form>
-    <p class="note run-note">Just a test. Nothing is submitted.</p>
+    <p class="note run-note">{% if daily.mode == 'live' %}Switch to Prepare in Schedule to test without submitting.{% else %}Just a test. Nothing is submitted.{% endif %}</p>
   {% else %}
     <div class="ready-row"><span class="home-check todo" aria-hidden="true"></span> Not ready yet</div>
     <ul class="missing-list">
@@ -67,9 +123,11 @@
     <div class="banner bad" style="margin-top:12px;"><span class="banner-line">{{ test_run_banner.message }}</span></div>
   {% endif %}
 
-  {% set panel_names = ['test_run'] %}
-  {% set panel_back = 'home' %}
-  {% include "_job_panel.html" %}
+  {% if job_status.name != 'daily_run' %}
+    {% set panel_names = ['test_run'] %}
+    {% set panel_back = 'home' %}
+    {% include "_job_panel.html" %}
+  {% endif %}
 </div>
 
 {# STREAM-001 Stage B1: the running round's live feed. Metadata (started/running) is
@@ -331,6 +389,9 @@
     fetch(url, { credentials: 'same-origin' }).then(function (r) { return r.json(); })
       .then(function (d) {
         render(d);
+        {% if round_busy and not job_status.running and live.running %}
+        if (!d.running) { window.location.replace(window.location.pathname); return; }
+        {% endif %}
         if (finalFetch) { return; }  // the stop fetch: rendered, done
         if (d.running || jobRuns()) {
           setTimeout(poll, 2000);

@@ -24,6 +24,7 @@ import os
 import re
 import json
 import sqlite3
+import hmac
 import sys
 import threading
 import time
@@ -47,7 +48,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fastapi.templating import Jinja2Templates  # noqa: E402
 
 from lib import actions, activity, cv_data, cv_render, cv_sync, jobs, live, llm, onboarding, paths, profile_io, state, usage  # noqa: E402
-from lib import credits, dbschema, friendly, keys as key_store  # noqa: E402
+from lib import credits, daily, dbschema, friendly, keys as key_store  # noqa: E402
 from lib import users  # noqa: E402
 
 # Auto-setup: the database used to need a manual "Initialize" button on the home page.
@@ -758,11 +759,16 @@ def home_context():
     # running) at render time; the lines themselves are fetched by the page's poller
     # from GET /runs/live, so this read never carries the feed into the HTML.
     ctx["live"] = live.read()
+    ctx["round_busy"] = live.round_busy() or ctx["job_status"]["running"]
+    st = state.load_state()
+    ctx["daily"] = daily.summary(st, effective_run_time(st["schedule_run_time"]),
+                                 (brain_id, brain_model, brain_option))
     # SYSCHECK-001: the one system-check line at the BOTTOM of the page.
     ctx["syscheck"] = _syscheck_view()
     flashed = flash_pop("home")
     ctx["keep_awake_result"] = flashed.get("keep_awake_result")
     ctx["test_run_banner"] = flashed.get("test_run_banner")
+    ctx["daily_run_error"] = flashed.get("daily_run_error")
     ctx["stop_banner"] = flashed.get("stop_banner")
 
     # Only ever populated when the silent startup database setup failed — see
@@ -1038,12 +1044,44 @@ async def power_keep_awake(request: Request):
     return redirect("home")
 
 
+@app.post("/run/now")
+async def run_now(request: Request):
+    """Run once with saved settings, independently of launchd activation."""
+    form = await request.form()
+    ok = False
+    if live.round_busy() or jobs.is_running():
+        error = "A run or another job is already in progress."
+    elif not state.readiness()[1]:
+        error = "Finish setup before starting a daily run."
+    else:
+        st = state.load_state()
+        settings = daily.summary(st, effective_run_time(st["schedule_run_time"]),
+                                 llm.application_brain())
+        token = form.get("snapshot")
+        if settings["error"]:
+            error = settings["error"]
+        elif (not isinstance(token, str) or not token.isascii()
+              or not hmac.compare_digest(token, settings["token"])):
+            error = "Your run settings changed. Review them and try again."
+        elif settings["mode"] == "live" and form.get("confirm_live") != "yes":
+            error = "Confirm the Live run before submitting applications."
+        else:
+            ok, error = jobs.start_daily_run_job()
+    activity.log_event("action", name="daily_run", ok=ok, reason=_log_reason(error))
+    if not ok:
+        flash("home", daily_run_error=error)
+    return redirect("home")
+
+
 @app.post("/run/test")
 async def run_test(request: Request):
     """Home page's "run a test now" button — one real, bounded rehearsal of the daily
     schedule (see jobs.start_test_run_job for exactly what that means and why it's safe
     to fire even while a real scheduled round could be running)."""
-    ok, err = jobs.start_test_run_job()
+    if live.round_busy():
+        ok, err = False, "A run is already in progress."
+    else:
+        ok, err = jobs.start_test_run_job()
     activity.log_event("action", name="test_run", ok=ok, reason=_log_reason(err))
     flash("home", test_run_banner={
         "ok": ok,
@@ -4056,6 +4094,15 @@ async def schedule_settings(request: Request):
     # Owner 5.5: at most 10. The select offers 1–10; the server clamps — a hand
     # POST never writes anything outside that range.
     max_applies = max(1, min(10, max_applies))
+
+    # Each worker re-reads run_config.txt. In particular, changing Prepare to
+    # Live mid-round must never turn a previously approved rehearsal into sends.
+    changed = (mode != st["schedule_mode"] or max_applies != st["schedule_max_applies"])
+    if changed:
+        running_job = jobs.status()
+        if live.round_busy() or (running_job["running"] and
+                                running_job["name"] in ("daily_run", "test_run")):
+            errors.append("Wait until this run finishes to change the mode or application limit.")
 
     reinstalled = False
     if errors:

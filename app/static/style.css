@@ -330,6 +330,22 @@ h1 + .card { margin-top: 4px; }
 
 .run-note { margin: 8px 0 0; }
 
+#daily-run { overflow-wrap: anywhere; }
+#daily-run .card-head a { font-size: 14px; font-weight: 600; }
+.daily-time { margin: 12px 0 8px; }
+.daily-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 14px; }
+.daily-mode { background: var(--accent-tint); color: var(--accent); border-radius: 6px; padding: 3px 8px; }
+.daily-mode.live { background: var(--warn-tint); color: var(--warn); }
+.daily-searches { margin-top: 12px; font-size: 14px; }
+.daily-searches[open] summary span { display: none; }
+.daily-searches ul { padding-left: 20px; margin: 8px 0; }
+#daily-note { margin: 12px 0 0; }
+#confirm-daily { max-width: min(420px, 90vw); padding: 24px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--panel); color: var(--text); }
+#confirm-daily::backdrop { background: rgb(0 0 0 / 40%); }
+#confirm-daily h2 { margin-top: 0; }
+#confirm-daily .actions-row { justify-content: flex-end; }
+
 .missing-list { margin: 0; padding-left: 18px; }
 
 /* The keep-awake row: switch, the Yes/No beside it, then the label. */

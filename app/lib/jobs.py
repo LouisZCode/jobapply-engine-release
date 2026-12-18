@@ -126,6 +126,7 @@ ESTIMATED_S = {
     "answer_bank": 180,
     "cv_generate": 600,
     "test_run": 900,
+    "daily_run": 3600,
 }
 
 # Human labels for the single shared job panel (templates/_job_panel.html).
@@ -137,6 +138,7 @@ JOB_LABELS = {
     "answer_bank": "Writing your answer bank",
     "cv_generate": "Building your CV",
     "test_run": "Test run",
+    "daily_run": "Daily run",
 }
 
 CANNED_QA_BANK = """## 1. Identity summary
@@ -805,12 +807,12 @@ def status():
                 elif not _pid_is_ours(job.get("pid")):
                     job = _finish(job, "unknown", None, "resolved_unknown")
 
-    # HOME-001: judge a finished test_run by the round's health heartbeat, exactly once
+    # HOME-001: judge both Home launches by the round's health heartbeat, exactly once
     # per job — the verdict (or the fact that there was none from this run) is persisted
     # as round_checked, so a LATER scheduled round's heartbeat can never re-judge an old
     # test_run, and the health file is not re-read on every poll. Only "done" is judged:
     # stopped/timeout jobs keep their own messages.
-    if (job.get("name") == "test_run" and job.get("status") == "done"
+    if (job.get("name") in ("test_run", "daily_run") and job.get("status") == "done"
             and not job.get("round_checked") and job.get("round_rc") is None):
         job = _round_verdict(job)
         job["round_checked"] = True
@@ -947,8 +949,7 @@ def stop():
     return True, "Stopped."
 
 
-ENGINE_AI_MISSING = ("Connect an AI under Connections first — the test round uses the AI you "
-                     "saved there.")
+ENGINE_AI_MISSING = "Connect an AI under Connections first — the run uses the AI you saved there."
 
 
 def engine_ai_ready():
@@ -989,6 +990,14 @@ def _start(name, prompt, timeout_s, canned_output=None, max_turns=None, extra=No
         if not ready:
             return False, why
 
+    child_env = {**os.environ, **env} if env else None
+    if name == "daily_run":
+        # Never inherit rehearsal limits or skipped steps from a dev launcher.
+        for key in ("JOBAPPLY_QUERY_COUNT", "JOBAPPLY_MAX_APPLIES", "JOBAPPLY_SKIP_SWEEPS",
+                    "JOBAPPLY_SKIP_BROWSER_SELFTEST", "JOBAPPLY_ROUND_MAX_SECONDS",
+                    "JOBAPPLY_ROUND_BUDGET", "WORKER_LIB_CONFIG"):
+            child_env.pop(key, None)
+
     is_claude_job = argv is None
     argv = argv if argv is not None else _claude_argv(prompt, max_turns=max_turns)
     ts = time.strftime("%Y%m%d-%H%M%S")
@@ -1019,7 +1028,7 @@ def _start(name, prompt, timeout_s, canned_output=None, max_turns=None, extra=No
         proc = subprocess.Popen(
             argv, cwd=paths.REPO_ROOT, stdin=subprocess.DEVNULL,
             stdout=fh, stderr=subprocess.STDOUT,
-            env={**os.environ, **env} if env else None,
+            env=child_env,
             start_new_session=True,
         )
     except OSError as exc:
@@ -1999,6 +2008,13 @@ CANNED_TEST_RUN_LOG = (
     "[3] query #1/1 — up to 1 apply, prepare mode\n"
     "Test run complete.\n"
 )
+
+
+def start_daily_run_job():
+    """Full run. The wrapper enforces its own configured time and rolling limits."""
+    return _start("daily_run", "", None, argv=["bash", paths.RUN_SCHEDULED_SH],
+                  env={"JOBAPPLY_TRIGGER": "manual"},
+                  canned_output="Daily run simulated. No applications submitted.")
 
 
 def start_test_run_job():

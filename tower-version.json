@@ -1,6 +1,6 @@
 {
   "version": "0.1.1",
-  "notes": "JobApply 0.1.1 adds Restart now and Later for engine updates. Download the new Mac app once to get these reminders.",
-  "engine": "47df279e64527d4fe5c408bab7810b42455928a5",
-  "date": "2026-12-18T10:35:28Z"
+  "notes": "Home now shows your daily schedule and job searches. Use Run now to start the full routine without changing your schedule. Live mode asks for confirmation.",
+  "engine": "a85af92551ae45a6d7c875a5feac07a130e384a8",
+  "date": "2026-12-18T11:01:11Z"
 }

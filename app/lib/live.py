@@ -135,6 +135,21 @@ def _lock_pid(root):
         return None
 
 
+def round_busy():
+    """The scheduled wrapper can own the lock even before a feed exists."""
+    root = paths.DATA_ROOT or paths.ENGINE_DIR
+    pid = _lock_pid(root)
+    if pid is None or pid <= 0:
+        return os.path.isdir(os.path.dirname(os.path.join(root, LOCK_PID_FILE)))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        return True
+    return True
+
+
 def _last_line_is_end(path, size):
     """True when the file's last line is the feed's own 'live feed ended' sign-off."""
     window = min(4096, size)
