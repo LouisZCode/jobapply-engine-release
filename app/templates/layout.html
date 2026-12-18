@@ -71,16 +71,23 @@
       {# MULTI-002: who is logged in. Owner 2026-12-09: pinned to the very bottom of the
          sidebar as its own profile block. Log out ends the app's run as this user and
          brings the login page back. RESP-001: in the icon rail the name hides and the
-         button keeps its one drawn icon (same button, aria-label carries the name). #}
+         footer actions show their drawn icons (aria-label carries each name). #}
       <div class="sidenav-user">
         <span class="sidenav-user-avatar" aria-hidden="true">{{ current_user[:1]|upper }}</span>
         <span class="sidenav-user-name nav-label" title="Logged in as {{ current_user }}">{{ current_user }}</span>
-        <form method="post" action="{{ url_for('logout') }}" id="sidenav-logout">
-          <button type="submit" class="btn small ghost" aria-label="Log out" title="Log out">
-            <svg class="logout-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 2.5h-2A1.5 1.5 0 0 0 3 4v8a1.5 1.5 0 0 0 1.5 1.5h2M7 8h6M10.5 5.5 13 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span class="nav-label">Log out</span>
+        <div class="sidenav-user-actions">
+          <button type="button" class="btn small ghost sidenav-updates" id="sidenav-updates" hidden
+                  aria-label="Check for Updates" title="Check for Updates">
+            <svg class="updates-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 6.5a5.7 5.7 0 1 0 0 3M13.5 3v3.5H10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="nav-label">Check for Updates</span>
           </button>
-        </form>
+          <form method="post" action="{{ url_for('logout') }}" id="sidenav-logout">
+            <button type="submit" class="btn small ghost" aria-label="Log out" title="Log out">
+              <svg class="logout-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 2.5h-2A1.5 1.5 0 0 0 3 4v8a1.5 1.5 0 0 0 1.5 1.5h2M7 8h6M10.5 5.5 13 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="nav-label">Log out</span>
+            </button>
+          </form>
+        </div>
       </div>
     {% endif %}
   </nav>
@@ -105,6 +112,21 @@
     }
     try { localStorage.setItem('ja-theme', box.checked ? 'dark' : 'light'); } catch (e) {}
   });
+})();
+
+// Desktop-only sidebar action. The shell owns the check and result dialog.
+(function () {
+  var button = document.getElementById('sidenav-updates');
+  if (!button || typeof window.jobapply?.checkForUpdates !== 'function') { return; }
+  button.addEventListener('click', async function () {
+    button.disabled = true;
+    try {
+      await window.jobapply.checkForUpdates();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  button.hidden = false;
 })();
 
 // The sidebar's Log out (MULTI-002). /logout answers JSON and ends the process (exit

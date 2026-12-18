@@ -1,6 +1,6 @@
 {
-  "version": "0.1.1",
-  "notes": "Home now shows your daily schedule and job searches. Use Run now to start the full routine without changing your schedule. Live mode asks for confirmation.",
-  "engine": "a85af92551ae45a6d7c875a5feac07a130e384a8",
-  "date": "2026-12-18T11:01:11Z"
+  "version": "0.1.2",
+  "notes": "Check for updates from the sidebar and see shorter update prompts.",
+  "engine": "94ae0e526717dbc448e51ec3e0bd2ec5bd7997ce",
+  "date": "2026-12-18T12:25:14Z"
 }

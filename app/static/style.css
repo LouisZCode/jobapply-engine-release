@@ -1643,6 +1643,21 @@ code.inline {
   white-space: nowrap;
 }
 .sidenav-user .btn { flex-shrink: 0; }
+.sidenav-user-actions { display: flex; align-items: center; gap: 8px; }
+.sidenav-user-actions form { display: flex; }
+.sidenav-updates[hidden] { display: none; } /* .btn sets display: inline-flex. */
+
+/* When the desktop action is available, give the two controls their own row
+   so their labels don't compete with the signed-in name. */
+@media (width > 1100px) {
+  .sidenav-user:has(.sidenav-updates:not([hidden])) { flex-wrap: wrap; }
+  .sidenav-user-actions:has(> .sidenav-updates:not([hidden])) {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .sidenav-user-actions:has(> .sidenav-updates:not([hidden])) .btn { padding-inline: 5px; }
+}
 
 /* ------------------------------------------------------------------ */
 /* ---- Row list (PAGES-001 0.1, 2026-12-10): THE list standard for the
@@ -1795,7 +1810,7 @@ code.inline {
 .table-card { overflow-x: auto; padding: 0; }
 
 /* ---- Sidebar icon rail (≤1100px) ---- */
-.logout-icon { display: none; width: 14px; height: 14px; }
+.logout-icon, .updates-icon { display: none; width: 14px; height: 14px; }
 
 @media (max-width: 1100px) {
   .sidenav { width: 60px; padding: 22px 8px; }
@@ -1803,7 +1818,7 @@ code.inline {
   .sidenav .nav-label { display: none; }
   .sidenav ul a { justify-content: center; gap: 0; padding: 8px 0; }
   .theme-switch { justify-content: center; padding-left: 0; }
-  .sidenav-user { flex-direction: column; gap: 8px; }
+  .sidenav-user, .sidenav-user-actions { flex-direction: column; gap: 8px; }
   .sidenav-user .btn { width: 30px; padding: 0; }
-  .sidenav-user .btn .logout-icon { display: block; margin: 0 auto; }
+  .sidenav-user .btn :is(.logout-icon, .updates-icon) { display: block; margin: 0 auto; }
 }
