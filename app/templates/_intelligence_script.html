@@ -1,0 +1,38 @@
+<script>
+// Only explicit save/select actions test a provider. No requests on field changes.
+(function () {
+  var card = document.getElementById('intelligence');
+  var line = document.getElementById('conn-testing');
+  card.addEventListener('submit', function (e) {
+    var form = e.target;
+    var provider = form.dataset.testProvider;
+    if (!provider && !form.matches('.key-form, .conn-connect-option')) return;
+    document.getElementById('conn-testing-text').textContent =
+      'Testing ' + (provider || {{ intel_label | tojson }}) + '…';
+    line.hidden = false;
+    card.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+  });
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted) window.location.reload();
+  });
+})();
+</script>
+<script>
+// The Claude login waiter's poller — the Gmail/writer-test pattern: polls
+// /connections/test/status every 3 s ONLY while the waiter runs, then reloads so
+// the server-rendered spinner, banner and statuses show.
+(function () {
+  var side = document.getElementById('intel-side');
+  if (!side || side.getAttribute('data-running') !== '1') { return; }
+  function poll() {
+    fetch('{{ url_for("connections_test_status") }}', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.running) { setTimeout(poll, 3000); }
+        else { window.location.reload(); }
+      })
+      .catch(function () { setTimeout(poll, 4000); });
+  }
+  poll();
+})();
+</script>

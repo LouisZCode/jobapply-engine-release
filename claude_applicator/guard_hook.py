@@ -91,6 +91,14 @@ Policy (deterministic enforcement of the CLAUDE.md "report, don't fix" contract)
     prepare_uploads.py) or <JOBAPPLY_DATA>/output/cover_letters/ (the writer's letters)
     denies with the folder names; a call with no paths (cancelling the file chooser)
     stays allowed
+  - `cards.py done` (ANY-USER-001 C3) takes the page's decisions as free text on
+    stdin: exactly that command with a QUOTED heredoc passes, so a reason such as
+    "needs puppeteer" or "Sr. -> set" is never read as a command (the shell expands
+    and runs nothing inside a quoted heredoc); anything before or after it, another
+    script or an unquoted heredoc gets every check as usual
+  - finishing prepared applications is the user's (ANY-USER-001 C4): a Bash command or
+    written script that names prepared_actions.py, or JOBAPPLY_APPROVED_JOB (only the
+    wrapper sets it), denies
 Deny = exit 2; stderr becomes the tool-call error the worker sees.
 This is a guardrail against ACCIDENTAL self-modification, not a security sandbox.
 """
@@ -137,6 +145,7 @@ def deny(reason):
 PROTECTED = re.compile(
     r"(\.mcp\.json|settings(\.local)?\.json|run_config\.txt|profile\.yaml"
     r"|schema\.sql|CLAUDE\.md|MAIL_AGENT\.md|qa_bank\.md|MEMORY\.md"
+    r"|browser_\w+_init\.js|jobapply-guard\.ts"  # the Submit block and the guard's own adapter
     r"|[\w.-]+\.(sh|py|plist)\b)",
     re.IGNORECASE,
 )
@@ -1312,6 +1321,17 @@ def _input_strings(value):
     return []
 
 
+# ANY-USER-001 C4: prepared_actions.py is the app's writer, and JOBAPPLY_APPROVED_JOB is
+# the wrapper's word that the USER approved one job — the worker touches neither.
+_APPROVAL_RE = re.compile(r"prepared_actions|JOBAPPLY_APPROVED_JOB")
+
+
+def deny_approval(text):
+    if _APPROVAL_RE.search(text):
+        deny("only the user finishes or approves prepared applications "
+             "(prepared_actions.py / JOBAPPLY_APPROVED_JOB are off-limits)")
+
+
 if hook.get("hook_event_name") == "PostToolUse":
     # BROWSER-002: observe browser_click results for the two-timeout counter. Claude
     # wires this via the PostToolUse hook (.claude/settings.json); the pi adapter feeds
@@ -1376,6 +1396,7 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         label = browser_script_match(content)
         if label:
             deny_browser(fp, label)
+        deny_approval(content)
         # PORT-001 B2 / LIVE-002 item 2: a script file that touches the DB is
         # denied at WRITE time — the later `python3 /tmp/x.py` then has no file;
         # a plain applications INSERT inside the file gets the same suppression
@@ -1396,10 +1417,27 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         deny_lang(reason)
     sys.exit(0)
 
+# ANY-USER-001 C3: the one command whose body is data, not shell. Anchored on both
+# ends; the delimiter is quoted (no expansion) and may not appear as a body line, so
+# nothing can run after the heredoc closes.
+_CARDS_DONE_RE = re.compile(
+    r"python3 (?:" + re.escape(_ENGINE_DIR) + r"/)?cards\.py done "
+    r"--query \d+ --page \d+ <<'([A-Z]+)'\n((?:[^\n\r\x00]*\n)*?)\1\n?")
+
+
+def is_cards_done(cmd):
+    m = _CARDS_DONE_RE.match(cmd)
+    # match + end check, not fullmatch: the body must stop at the FIRST delimiter line.
+    return bool(m) and m.end() == len(cmd)
+
+
 if tool == "Bash":
     cmd = tin.get("command") or ""
+    if is_cards_done(cmd):
+        sys.exit(0)
     if reveals_secrets(cmd):
         deny("Keys stay in the environment — this command is not allowed")
+    deny_approval(cmd)
     label = browser_script_match(cmd)
     if label:
         deny_browser(cmd, label)

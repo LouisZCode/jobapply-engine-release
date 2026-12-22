@@ -13,6 +13,24 @@
   </div>
 {% endif %}
 
+{# ANY-USER-001 C7: with setup done, what happened and what waits comes first; while
+   setup is missing, today's cards stay first and these follow them. #}
+{% if ready %}{% include "_home_jobs.html" %}{% endif %}
+
+{# ANY-USER-001: setup still open → ONE card with ONE button, the first thing on Home. #}
+{% if setup_current %}
+<section class="card setup-card" id="setup-card" aria-labelledby="setup-card-title">
+  <h2 id="setup-card-title">Finish setting up</h2>
+  <p class="note">{{ setup_steps | selectattr('status', 'equalto', 'done') | list | length }} of {{ setup_steps | length }} steps done. You can stop and come back at any time.</p>
+  <ol class="setup-progress">
+    {% for s in setup_steps %}
+    <li class="is-{{ s.status }}"><span class="home-check {{ 'done' if s.status == 'done' else 'todo' }}" aria-hidden="true">{% if s.status == 'done' %}<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>{% endif %}</span>{{ s.title }}{% if s.status == 'done' %}<span class="vh"> done</span>{% endif %}</li>
+    {% endfor %}
+  </ol>
+  <a class="btn" href="{{ url_for('setup_page_view') }}">Continue setup</a>
+</section>
+{% else %}
+
 {# PAGES-001 1.2/1.3 (owner plan, 2026-12-10): the three status lines — done = title
    + a filled green check, not done = title + a hollow mark + ONE short muted hint.
    No buttons, no links: the left bar is the way there. #}
@@ -32,6 +50,8 @@
     </div>
   {% endfor %}
 </div>
+
+{% endif %}
 
 {# RESP-001: the independent cards rearrange fluidly — stacked at the 960px
    window minimum, side by side as the window grows (the .card-grid auto-fit grid;
@@ -93,6 +113,7 @@
   {% endif %}
 </div>
 
+{% if not setup_current or test_run_banner or job_status.name == 'test_run' %}
 <div class="card">
   {% if ready %}
     <div class="ready-row"><span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span> Ready to run</div>
@@ -123,17 +144,18 @@
     <div class="banner bad" style="margin-top:12px;"><span class="banner-line">{{ test_run_banner.message }}</span></div>
   {% endif %}
 
-  {% if job_status.name != 'daily_run' %}
+  {% if job_status.name != 'daily_run' and not (job_status.running and job_status.name in ['single_apply', 'approved_submit']) %}
     {% set panel_names = ['test_run'] %}
     {% set panel_back = 'home' %}
     {% include "_job_panel.html" %}
   {% endif %}
 </div>
+{% endif %}
 
 {# STREAM-001 Stage B1: the running round's live feed. Metadata (started/running) is
    rendered here; the lines arrive from the poller below (GET /runs/live). Open while
    a round runs, closed once the page loads after it ended. #}
-{% if live.exists or job_status.running %}
+{% if live.exists or (job_status.running and job_status.name not in ['single_apply', 'approved_submit']) %}
 <div class="card" id="live-card">
   <div class="card-head">
     <h2>Live run</h2>
@@ -180,6 +202,8 @@
   {% endif %}
 </div>
 </div><!-- /card-grid -->
+
+{% if not ready %}{% include "_home_jobs.html" %}{% endif %}
 
 {# PAGES-001 1.1 (owner answers, 2026-12-10): the system check lives at the BOTTOM of
    Home — ONE muted line while all is well; on any failure the line turns red, the

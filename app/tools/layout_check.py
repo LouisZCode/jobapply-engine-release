@@ -40,7 +40,7 @@ if APP_DIR not in sys.path:
 
 PAGES = [
     "/",                          # Home
-    "/onboarding",                # the door
+    "/setup",                     # the one setup page
     "/profile",                   # Profile — CVs
     "/profile/about",             # Profile — About you
     "/profile/cv/sync",           # Profile — CV sync review (CVSYNC-001; no stored
@@ -50,6 +50,8 @@ PAGES = [
     "/connections",
     "/schedule",
     "/dashboard",
+    "/dashboard/ready",
+    "/dashboard/almost",
     "/dashboard/dont-apply",
     "/feedback",
     "/login",

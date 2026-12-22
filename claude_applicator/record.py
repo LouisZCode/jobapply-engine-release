@@ -35,6 +35,13 @@ don't run yet (the guard hook still binds the session). A duplicate INSERT that 
 past then is refused the same way — exit 3; the existing row (the record of the FIRST
 application) is never overwritten, and nothing is ever upserted or deleted.
 
+APPROVED JOB (ANY-USER-001 C4): when the wrapper (apply_one.sh --approved) exported
+JOBAPPLY_APPROVED_JOB=<job_id>, `pending` for EXACTLY that job may move its `prepared` row
+to `pending` (notes 'pending submit (approved)'). url, title, company, location,
+first_seen and the job description stay as the user reviewed them; extra_questions is
+replaced only by newly given answers. Only the duplicate rule for that one row is waived —
+every other rule and limit binds.
+
 LIMITS (CAP-001): `pending` and `prepared` — never `applied` — also refuse once the
 rolling-24-hour count reached DAILY_APPLY_CAP (run_config.txt) or, when the wrapper
 exported JOBAPPLY_ROUND_LIMIT + JOBAPPLY_ROUND_START, once this round's own rows reached
@@ -48,6 +55,7 @@ argparse usage. Stdlib only, plain python3 — same contract as the other engine
 """
 import argparse
 import os
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -55,6 +63,7 @@ from datetime import datetime, timezone
 UTC_FMT = "%Y-%m-%d %H:%M:%S"
 
 PENDING_NOTES = "pending submit"
+APPROVED_NOTES = "pending submit (approved)"   # reconcile_pending.py reads this marker
 PREPARED_NOTES = "prepared, submit-ready (awaiting human submit)"
 CLEAN_NOTES = "clean submission"
 
@@ -102,11 +111,73 @@ def load_jd(path):
         return fh.read()
 
 
-def run_rules(db_path, row):
+def run_rules(db_path, row, waive_duplicate_of=None):
     """rails' check_new_row: deny messages, empty list = ok. Absent module = no checks."""
     if db_rules is None:
         return []
-    return db_rules.check_new_row(db_path, row, data_root=data_root(), env=dict(os.environ))
+    extra = {"waive_duplicate_of": waive_duplicate_of} if waive_duplicate_of else {}
+    return db_rules.check_new_row(db_path, row, data_root=data_root(), env=dict(os.environ),
+                                  **extra)
+
+
+def approved_row(db_path, job_id):
+    """The `prepared` row the user approved for submit, or None — None also for every job
+    but the one in JOBAPPLY_APPROVED_JOB, so nothing is loosened for another job_id."""
+    approved = os.environ.get("JOBAPPLY_APPROVED_JOB") or ""
+    if approved != job_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", approved):
+        return None
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        found = conn.execute("SELECT * FROM applications WHERE job_id=? AND status='prepared'",
+                             (job_id,)).fetchone()
+        return dict(found) if found is not None else None
+    finally:
+        conn.close()
+
+
+def send_approved(db_path, saved, args):
+    """prepared -> pending for the approved job: rules, limits, ONE UPDATE."""
+    row = dict(saved)
+    row["company"] = saved["company"] or args.company
+    row["title"] = saved["title"] or args.title
+    denies = run_rules(db_path, row, waive_duplicate_of=args.job_id)
+    if denies:
+        for message in denies:
+            print(message)
+        return 3
+    answers = saved["extra_questions"]
+    if (args.extra_questions or "").strip() not in ("", "none asked"):
+        answers = args.extra_questions
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        limit = limit_check(conn, "pending")   # the row is still `prepared`: not counted
+        if limit:
+            conn.rollback()
+            print(limit)
+            return 3
+        changed = conn.execute(
+            "UPDATE applications SET status='pending', status_updated_at=?, notes=?, "
+            "applied_at=NULL, outcome=NULL, outcome_at=NULL, extra_questions=?, cv_file=?, "
+            "apply_email=?, ats_host=?, worker=?, model=? "
+            "WHERE job_id=? AND status='prepared'",
+            (now_utc(), APPROVED_NOTES, answers, args.cv_file, args.apply_email,
+             args.ats_host or saved["ats_host"], os.environ.get("JOBAPPLY_WORKER"),
+             os.environ.get("JOBAPPLY_WORKER_MODEL"), args.job_id)).rowcount
+        if changed != 1:
+            conn.rollback()
+            print("dedup violation: {} is no longer prepared — nothing written".format(args.job_id))
+            return 3
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        print("record: ERROR writing {} ({})".format(db_path, exc))
+        return 1
+    finally:
+        conn.close()
+    print("recorded pending: {} {} — {}".format(args.job_id, row["company"], row["title"]))
+    return 0
 
 
 def limit_check(conn, status):
@@ -128,6 +199,14 @@ def insert_row(args, status):
     except OSError as exc:
         print("record: could not read --jd-file {} ({})".format(args.jd_file, exc))
         return 1
+    if status == "pending":
+        try:
+            saved = approved_row(db_path, args.job_id)
+        except sqlite3.Error as exc:
+            print("record: ERROR reading {} ({})".format(db_path, exc))
+            return 1
+        if saved is not None:
+            return send_approved(db_path, saved, args)
     now = now_utc()
     row = {
         "job_id": args.job_id, "url": args.url, "title": args.title,
@@ -135,7 +214,8 @@ def insert_row(args, status):
         "first_seen": now, "relevance": "pass", "relevance_reason": args.relevance_reason,
         "status": status, "applied_at": None, "status_updated_at": now,
         "notes": PENDING_NOTES if status == "pending" else PREPARED_NOTES,
-        "job_description": jd, "extra_questions": args.extra_questions,
+        "job_description": jd, "extra_questions": ("none asked" if args.extra_questions is None
+                            else args.extra_questions),
         "apply_email": args.apply_email, "cv_file": args.cv_file,
         "outcome": None if status == "pending" else "no_response",
         "outcome_at": None if status == "pending" else now,
@@ -228,7 +308,7 @@ def build_parser():
         sp.add_argument("--cv-file", required=True, help="CV file name ACTUALLY sent")
         sp.add_argument("--apply-email", required=True, help="email used on THIS application")
         sp.add_argument("--ats-host", help="registrable ATS domain; omit for Easy Apply")
-        sp.add_argument("--extra-questions", default="none asked",
+        sp.add_argument("--extra-questions", default=None,
                         help="'Q? -> A | ...'; default 'none asked'")
         sp.add_argument("--jd-file", required=True,
                         help="temp file holding the FULL JD text (long text never on the CLI)")

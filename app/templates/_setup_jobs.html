@@ -1,0 +1,116 @@
+{# Step 4 of /setup: what the AI suggests from the CV, shown for the user to tick and
+   correct. Nothing is saved before "Save". Context: server.setup_context. #}
+{% set reading = job_status.running and job_status.name == 'setup_suggest' %}
+{% if reading %}
+  {% set panel_names = ['setup_suggest'] %}
+  {% set panel_back = 'setup' %}
+  {% include "_job_panel.html" %}
+  <p class="note">This takes a minute or two. The page updates by itself.</p>
+{% else %}
+  {% if suggest_error %}<div class="banner bad">{{ suggest_error }}</div>{% endif %}
+  {% if cv_pdfs and ai_ready %}
+    <form method="post" action="{{ url_for('setup_suggest') }}" class="actions-row">
+      <button type="submit" class="btn small secondary" {{ 'disabled' if job_status.running }}>{{ 'Try again' if suggest_error else ('Read my CV again' if suggestion else 'Suggest from my CV') }}</button>
+    </form>
+  {% else %}
+    <p class="note">Add your CV (step 1) and connect an AI (step 2) to get suggestions.</p>
+  {% endif %}
+
+  {% if errors %}
+  <div class="banner bad">
+    <strong>Please fix this before saving:</strong>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('setup_jobs_save') }}" class="setup-form">
+    <fieldset>
+      <legend>Jobs to search for (up to 5)</legend>
+      {% if values.saved_searches %}
+        <p class="note">You already search for: {{ values.saved_searches | map(attribute='query') | join(', ') }}. These stay. New ticks are added.</p>
+      {% endif %}
+      {% if suggestion and suggestion.roles %}
+      <ul class="role-chips">
+        {% for r in suggestion.roles %}
+        <li>
+          <label class="role-chip">
+            <input type="checkbox" name="role" value="{{ r.search_words }}" {{ 'checked' if r.search_words in values.roles }}>
+            <span>{{ r.title }}</span>
+          </label>
+          <span class="note">Searches for “{{ r.search_words }}”.{% if r.why %} From your CV: {{ r.why }}{% endif %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <div class="field">
+        <label for="own_roles">Add your own (separate with commas)</label>
+        <input type="text" id="own_roles" name="own_roles" value="{{ values.own_roles }}">
+      </div>
+    </fieldset>
+
+    <div class="field">
+      <label for="role_brief">In your own words: the work you want, and what you do not want</label>
+      <textarea id="role_brief" name="role_brief" rows="4">{{ values.role_brief }}</textarea>
+    </div>
+
+    <fieldset>
+      <legend>Levels (leave all empty for any level)</legend>
+      {% for level in levels %}
+      <label class="role-chip"><input type="checkbox" name="experience_levels" value="{{ level }}" {{ 'checked' if level in values.experience_levels }}> <span>{{ level | capitalize }}</span></label>
+      {% endfor %}
+    </fieldset>
+
+    <div class="field">
+      <label for="where">Where? A country or a city</label>
+      <input type="text" id="where" name="where" value="{{ values.where }}">
+      <p class="help">For hybrid or on-site, type a city. Only jobs in that city count.</p>
+    </div>
+    <fieldset>
+      <legend>How do you want to work?</legend>
+      {% for value, label in work_choices %}
+      <label class="role-chip"><input type="radio" name="work" value="{{ value }}" {{ 'checked' if values.work == value }}> <span>{{ label }}</span></label>
+      {% endfor %}
+    </fieldset>
+    <div class="field">
+      <label for="exclude_title_keywords">Words in a job title to skip (optional)</label>
+      <input type="text" id="exclude_title_keywords" name="exclude_title_keywords" value="{{ values.exclude_title_keywords }}" placeholder="intern, director">
+    </div>
+
+    <h3>What application forms ask</h3>
+    <div class="grid-2">
+      <div class="field"><label for="full_name">Full name</label><input type="text" id="full_name" name="full_name" value="{{ values.full_name }}" autocomplete="name"></div>
+      <div class="field"><label for="email">Email</label><input type="email" id="email" name="email" value="{{ values.email }}" autocomplete="email"></div>
+      <div class="field"><label for="phone">Phone</label><input type="tel" id="phone" name="phone" value="{{ values.phone }}" autocomplete="tel"></div>
+      <div class="field"><label for="current_city">City you live in</label><input type="text" id="current_city" name="current_city" value="{{ values.current_city }}"></div>
+      <div class="field"><label for="country">Country you live in</label><input type="text" id="country" name="country" value="{{ values.country }}"></div>
+      <div class="field">
+        <label for="salary">Yearly salary to give when a form asks</label>
+        <input type="text" id="salary" name="salary" inputmode="numeric" value="{{ values.salary }}">
+      </div>
+      <div class="field"><label for="years">Years of work experience</label><input type="text" id="years" name="years" inputmode="decimal" value="{{ values.years }}"></div>
+      <div class="field"><label for="currency">Currency (optional)</label><input type="text" id="currency" name="currency" value="{{ values.currency }}" placeholder="EUR"></div>
+    </div>
+    <fieldset>
+      <legend>May you work in the country you live in without a visa?</legend>
+      <label class="role-chip"><input type="radio" name="visa" value="yes" {{ 'checked' if values.visa == 'yes' }}> <span>Yes</span></label>
+      <label class="role-chip"><input type="radio" name="visa" value="no" {{ 'checked' if values.visa == 'no' }}> <span>No</span></label>
+      <p class="help">Leave it empty if you are not sure. Jobs that ask are then skipped.</p>
+    </fieldset>
+
+    {% if cv_extras %}
+    <details>
+      <summary>Also read from your CV</summary>
+      <dl class="cv-extras">{% for label, text in cv_extras %}<dt>{{ label }}</dt><dd>{{ text }}</dd>{% endfor %}</dl>
+      <label class="role-chip"><input type="checkbox" name="keep_cv_details" value="on" checked> <span>Save these too</span></label>
+    </details>
+    {% endif %}
+
+    <details>
+      <summary>More details (optional)</summary>
+      <p>{{ empty_details }} {{ 'detail is' if empty_details == 1 else 'details are' }} empty. Jobs that ask for an empty one are skipped.
+      <a href="{{ url_for('profile_about_page') }}">Open Profile, About you</a> (save here first).</p>
+    </details>
+
+    <div class="actions-row"><button type="submit" class="btn">Save</button></div>
+  </form>
+{% endif %}

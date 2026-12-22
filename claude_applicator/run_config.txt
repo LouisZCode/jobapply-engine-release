@@ -49,3 +49,8 @@ WRITING_MODE: review
 
 # MAIL_STEPS: on|off — the round's mail check before and after applying; keep off until the mail test is done.
 MAIL_STEPS: off
+
+# CARD_SCAN: off|compare|on — the no-AI scan of each results page; compare only records (keep it until `cards.py report` shows no wrong skips).
+CARD_SCAN: compare
+# STOP_AFTER_EMPTY_PAGES: end a search after this many result pages in a row without a match; 0 = never.
+STOP_AFTER_EMPTY_PAGES: 4

@@ -711,9 +711,11 @@ def read_posting_languages(path):
             if not l2.strip() or l2.strip().startswith("#"):
                 continue
             ind2 = len(l2) - len(l2.lstrip())
-            if ind2 <= len(m.group(1)):
-                break
             m2 = _BLOCK_ITEM_RE.match(l2)
+            # A dash at the key's own indent is still an item: that is how the app
+            # saves lists.
+            if ind2 < len(m.group(1)) or (ind2 == len(m.group(1)) and not m2):
+                break
             if m2:
                 codes.append(m2.group(1).strip("\"'").lower())
         return codes

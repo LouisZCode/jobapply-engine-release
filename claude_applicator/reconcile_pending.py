@@ -22,6 +22,10 @@ The order is the priority: a row that matches both an '| applied' marker (or an 
 a '| submit_failed' marker is FINALIZED, never removed. Any signal that the submit may have
 gone through wins over a signal that it failed.
 
+A row the user approved for submit (notes 'pending submit (approved)', ANY-USER-001 C4) is
+never removed: where (c) would delete it, it goes back to status='prepared' with the
+prepared note (line 'RESTORED <job_id> <reason>'; not counted in the summary).
+
 FINALIZE sets status='applied', applied_at=<the row's own status_updated_at, i.e. roughly when
 Submit was clicked>, status_updated_at=now, outcome='no_response', outcome_at=now, and appends
 ' | finalised by reconcile_pending' to notes -- the same baseline step 4.8 would have written
@@ -54,6 +58,9 @@ from datetime import datetime
 DEFAULT_DB = os.path.join(os.environ.get("JOBAPPLY_DATA") or os.path.dirname(os.path.abspath(__file__)),
                           "applications.db")
 UTC_FMT = "%Y-%m-%d %H:%M:%S"
+# The two notes record.py writes (APPROVED_NOTES / PREPARED_NOTES).
+APPROVED_NOTES = "pending submit (approved)"
+PREPARED_NOTES = "prepared, submit-ready (awaiting human submit)"
 
 # Same marker shape as CLAUDE.template.md steps 4.7/4.8: 'applied' proves the submit
 # landed; 'submit_failed' / 'abandoned' proves it did not.
@@ -174,6 +181,8 @@ def main(argv=None):
                 action, reason = plan_for_row(
                     row, applied_ids, failed_ids, event_job_ids, args.stale_hours, now_dt
                 )
+                if action == "REMOVE" and row["notes"] == APPROVED_NOTES:
+                    action = "RESTORED"
                 print("{} {} {}".format(action, row["job_id"], reason))
                 if action == "FINALIZE":
                     if args.apply:
@@ -192,6 +201,14 @@ def main(argv=None):
                             (row["job_id"],),
                         )
                     removed += 1
+                elif action == "RESTORED":
+                    if args.apply:
+                        conn.execute(
+                            "UPDATE applications SET status='prepared', status_updated_at=?, "
+                            "notes=?, applied_at=NULL, outcome='no_response', outcome_at=? "
+                            "WHERE job_id=? AND status='pending'",
+                            (now_str, PREPARED_NOTES, now_str, row["job_id"]),
+                        )
                 elif action == "STALE":
                     stale += 1
             if args.apply:

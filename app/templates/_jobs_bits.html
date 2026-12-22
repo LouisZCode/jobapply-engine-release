@@ -1,0 +1,21 @@
+{# ANY-USER-001: pieces the Home page and the two job tabs share. #}
+
+{% macro result(banner) %}
+{% if banner %}
+<div class="banner {{ banner.tone }}" role="status">
+  <span class="banner-line">{% if banner.label %}<strong>{{ banner.label }}</strong> — {% endif %}{{ banner.text }}</span>
+</div>
+{% endif %}
+{% endmacro %}
+
+{# A real send always asks first: the dialog's button carries the confirm value. #}
+{% macro confirm(id, title, text, action_label, blocked) %}
+<dialog id="{{ id }}" class="confirm-dialog" aria-labelledby="{{ id }}-title">
+  <h2 id="{{ id }}-title">{{ title }}</h2>
+  <p>{{ text }}</p>
+  <div class="actions-row">
+    <button type="button" class="btn secondary" autofocus onclick="this.closest('dialog').close()">Cancel</button>
+    <button type="submit" class="btn" name="confirm_live" value="yes" {{ 'disabled' if blocked }}>{{ action_label }}</button>
+  </div>
+</dialog>
+{% endmacro %}

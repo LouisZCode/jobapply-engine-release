@@ -17,10 +17,10 @@
   </array>
   {{env_block}}
 
-  <!-- Daily at 09:00 local — RB-1 health heartbeat check: verifies the scheduled apply
-       run and the nightly mail sweep both completed OK (output/health_status.json,
-       written by health_update.py), alerting via a macOS notification + one status
-       line in output/health_check.log on any miss (Mac asleep, hang, nonzero rc).
+  <!-- Daily at 09:00 local and at login — RB-1 health heartbeat check: verifies the
+       scheduled apply run and the nightly mail sweep (output/health_status.json, written
+       by health_update.py; a missed round per round_summary.py), alerting via a macOS
+       notification + one status line in output/health_check.log (Mac off, hang, nonzero rc).
        Deterministic, seconds of work: no Chrome, no caffeinate, no pre-wake pmset.
        NOT installed by this repo change — setup copies the rendered plist to
        ~/Library/LaunchAgents and runs `launchctl load` when ready. -->
@@ -30,7 +30,7 @@
     <key>Minute</key><integer>0</integer>
   </dict>
   <key>RunAtLoad</key>
-  <false/>
+  <true/>
 
   <key>StandardOutPath</key>
   <string>{{install_path}}/claude_applicator/output/launchd_health.log</string>

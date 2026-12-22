@@ -48,7 +48,10 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fastapi.templating import Jinja2Templates  # noqa: E402
 
 from lib import actions, activity, cv_data, cv_render, cv_sync, jobs, live, llm, onboarding, paths, profile_io, state, usage  # noqa: E402
+from lib import setup_page, telemetry_notice  # noqa: E402
 from lib import credits, daily, dbschema, friendly, keys as key_store  # noqa: E402
+from lib import decisions, rounds, single, words  # noqa: E402
+from lib import ready as prepared_jobs  # noqa: E402
 from lib import users  # noqa: E402
 
 # Auto-setup: the database used to need a manual "Initialize" button on the home page.
@@ -130,6 +133,17 @@ app.mount("/static", StaticFiles(directory=os.path.join(APP_DIR, "static")), nam
 ACTIVITY_SKIP_PATHS = {"/jobs/status", "/runs/live", "/prereqs", "/connections/linkedin/status", "/checks", "/schedule/writer-test", "/schedule/gmail-setup", "/connections/test/status", "/profile/cv/ai-change/status"}
 
 
+def _return_to_setup(request, response):
+    """ANY-USER-001: /setup shows the Connections forms as they are; their action URLs
+    carry ?return=setup, so the same handlers' redirects come back to /setup (one fixed
+    target, never a URL from the request). Called from activity_log, NOT a middleware of
+    its own: one more http layer kills POST /users/new's answer (see _inject_layoutcheck)."""
+    location = response.headers.get("location") or ""
+    if (request.query_params.get("return") == "setup" and response.status_code == 303
+            and location.startswith("/connections")):
+        response.headers["location"] = "/setup" + location[len("/connections"):]
+
+
 @app.middleware("http")
 async def activity_log(request: Request, call_next):
     started = time.time()
@@ -140,6 +154,7 @@ async def activity_log(request: Request, call_next):
         response = await call_next(request)
     finally:
         activity.reset_request_path(page_token)
+    _return_to_setup(request, response)
     path = request.url.path
     # MULTI-002: in login mode nothing may be written anywhere (login_mode() gates
     # log_event itself) — the log waits for a user, like everything else.
@@ -301,7 +316,6 @@ _CRASH_PAGE = """<!doctype html>
     </div>
     <p class="wizard-nav"><a class="btn" href="/">Back to Home</a></p>
   </main>
-  <footer class="wizard-foot">Your data stays on this Mac</footer>
 </div>
 </body>
 </html>"""
@@ -736,6 +750,9 @@ def home_context():
     ctx["status_items"] = _readiness_three(status, brain_id, brain_option)
 
     ctx["readiness_items"], ctx["ready"] = _readiness_with_hrefs()
+    # ANY-USER-001: while setup is open Home shows ONE way forward instead of scattered
+    # links. All steps done but still not ready → the old missing-items list explains it.
+    ctx["setup_steps"], ctx["setup_current"] = ([], None) if ctx["ready"] else setup_page.steps()
     if ctx["ready"]:
         # PAGES-001 1.4 + the 2026-12-10 follow-up: row 1 under "Ready to run" is
         # horizontal — [logo] SHORT name, then [logo] LinkedIn (the one badge mapping
@@ -765,10 +782,12 @@ def home_context():
                                  (brain_id, brain_model, brain_option))
     # SYSCHECK-001: the one system-check line at the BOTTOM of the page.
     ctx["syscheck"] = _syscheck_view()
+    _home_job_blocks(ctx)
     flashed = flash_pop("home")
     ctx["keep_awake_result"] = flashed.get("keep_awake_result")
     ctx["test_run_banner"] = flashed.get("test_run_banner")
     ctx["daily_run_error"] = flashed.get("daily_run_error")
+    ctx["apply_error"] = flashed.get("apply_error")
     ctx["stop_banner"] = flashed.get("stop_banner")
 
     # Only ever populated when the silent startup database setup failed — see
@@ -791,6 +810,7 @@ def url_path(route_name):
 # of each inventing their own translation.
 PAGE_ROUTE_NAMES = {
     "home": "home",
+    "setup": "setup_page_view",
     # PAGES-001 step 4: "profile" is the GROUP landing (the CVs tab), "about" the
     # About you page (/profile/about — the old /profile form moved there).
     "profile": "profile_page",
@@ -800,12 +820,14 @@ PAGE_ROUTE_NAMES = {
     "schedule": "schedule_page",
     "dashboard": "dashboard_page",
     "feedback": "feedback_page",
+    "ready": "ready_page",
+    "almost": "almost_page",
 }
 
 # Pages that include templates/_job_panel.html (and therefore show a Stop-button
 # flash). The Profile group's two panels flash under "about" (About you) and "cvs"
 # (CVs) — the keys their GET routes pop.
-JOB_PANEL_PAGES = ("home", "about", "cvs", "documents")
+JOB_PANEL_PAGES = ("home", "about", "cvs", "documents", "ready", "almost", "setup")
 
 
 def _readiness_with_hrefs():
@@ -995,7 +1017,7 @@ async def home(request: Request):
         and not state.load_state().get("onboarding_finished")
         and not state.load_state().get("onboarding_dismissed")
     ):
-        return redirect("onboarding_page")
+        return redirect("setup_page_view")
     # PAGES-001 1.1: the daily check. Startup already started one unless today's
     # answer is stored; this gated call is the backstop (a no-op while running or
     # when today's answer is stored — one check a day, never on every app open).
@@ -1191,17 +1213,13 @@ def _wizard_draft():
 
 @app.get("/onboarding")
 async def onboarding_page(request: Request):
-    # The door. Entering it revokes a previous "Not now" dismissal.
+    """The old door's address (the tower menu, old redirects): the setup page now."""
     if state.load_state().get("onboarding_dismissed"):
         state.update_state(onboarding_dismissed=False)
     flashed = flash_pop("onboarding")
-    return templates.TemplateResponse(request, "onboarding/door.html", {
-        "rows": onboarding.door_rows(),
-        "ai_key_names": onboarding.ai_key_names(),
-        "cv_pdfs": state.cv_pdfs(),
-        "cv_banner": flashed.get("cv_banner"),
-        "cv_banner_ok": bool(flashed.get("cv_ok")),
-    })
+    if flashed:
+        flash("setup", cv_banner={"ok": bool(flashed.get("cv_ok")), "message": flashed.get("cv_banner")})
+    return redirect("setup_page_view")
 
 
 @app.post("/onboarding/answer")
@@ -1573,6 +1591,213 @@ def _adopt_default_resume(filename):
 
 
 # ------------------------------------------------------------------------------
+# SETUP (ANY-USER-001 C7) — one page, five steps: CV, AI, LinkedIn, the jobs you
+# want, try it. States come live from lib/setup_page.py. Steps 2 and 3 are the
+# Connections forms and handlers (?return=setup), step 1 the CV pool upload and
+# the CV creator, step 5 the test run.
+# ------------------------------------------------------------------------------
+
+def _setup_cv():
+    """The CV the setup reads: the profile's default when it exists, else the newest."""
+    rel = profile_io.default_resume_path(profile_io.load_profile(), state.cv_pdfs())
+    return paths.engine_file(rel) if rel else ""
+
+
+def _start_setup_suggest():
+    pdf = _setup_cv()
+    if not pdf:
+        return
+    ok, err = jobs.start_setup_suggest_job(pdf)
+    activity.log_event("action", name="setup_suggest", ok=ok,
+                       reason=None if ok else _log_reason(err))
+    if ok:
+        state.update_state(setup_suggestion=None, setup_suggest_error="",
+                           setup_suggest_for=os.path.basename(pdf))
+    elif not jobs.is_running():
+        state.update_state(setup_suggestion=None, setup_suggest_error=err,
+                           setup_suggest_for=os.path.basename(pdf))
+
+
+def _harvest_setup_jobs():
+    jobs.poll_api_jobs()
+    jobs.status()
+    setup_page.harvest_suggestion()
+    setup_page.harvest_answer_draft()
+    setup_page.harvest_test_run()
+
+
+def setup_context(params, posted=None, errors=None):
+    _harvest_setup_jobs()
+    ctx = base_context("home")
+    st = state.load_state()
+    open_key = params.get("open")
+    if not open_key and (params.get("provider") or params.get("edit")):
+        open_key = "ai"
+    job = jobs.current_job() or {}
+    reading = job.get("name") == "setup_suggest" and job.get("status") == "running"
+    if posted is not None or (not open_key and (st.get("setup_suggest_open") or reading)):
+        open_key = "jobs"
+    rows, current = setup_page.steps(open_key)
+    opened = next((r["key"] for r in rows if r["open"]), None)
+
+    # CV + AI ready and no profile yet: read the CV once, without a click.
+    pdf = _setup_cv()
+    if (opened == "jobs" and pdf and not state.profile_exists() and posted is None
+            and st.get("setup_suggest_for") != os.path.basename(pdf)
+            and state.application_connected() and not jobs.is_running()):
+        _start_setup_suggest()
+        _harvest_setup_jobs()
+        st = state.load_state()
+
+    ctx["setup_steps"] = rows
+    ctx["current"] = current
+    ctx["opened"] = opened
+    ctx["cv_pdfs"] = state.cv_pdfs()
+    ctx["problems"] = [r for r in onboarding.door_rows() if r["key"] != "ai" and not r["ok"]]
+    flashed = flash_pop("setup")
+    ctx["cv_banner"] = flashed.get("cv_banner")
+    ctx["test_banner"] = flashed.get("test_banner")
+    ctx["answer_banner"] = flashed.get("answer_banner")
+    ctx["telemetry_banner"] = flashed.get("telemetry_banner")
+    ctx["render_result"] = flashed.get("render_result")
+
+    # Steps 2 and 3: the Connections page's own context and flash.
+    conn = flash_pop("connections")
+    ctx["action_name"] = conn.get("action_name")
+    ctx["action_result"] = conn.get("action_result")
+    _intelligence_context(ctx, params.get("provider"), params.get("edit") == "1")
+    ctx["ai_label"] = _INTELLIGENCE_LABELS.get(llm.application_brain()[0], "")
+    ctx["chrome_installed"] = state.chrome_installed()
+    ctx["linkedin_connected"] = bool(st.get("linkedin_confirmed"))
+
+    # Step 4.
+    suggestion = st.get("setup_suggestion")
+    ctx["suggestion"] = suggestion
+    ctx["suggest_error"] = st.get("setup_suggest_error")
+    ctx["errors"] = errors or []
+    ctx["values"] = setup_page.form_values(suggestion, posted)
+    ctx["cv_extras"] = setup_page.cv_extras(suggestion)
+    ctx["empty_details"] = setup_page.empty_details()
+    ctx["work_choices"] = setup_page.WORK_CHOICES
+    ctx["levels"] = profile_io.EXPERIENCE_LEVELS
+    ctx["ai_ready"] = state.application_connected()
+
+    # Step 5.
+    ctx["job_status"] = jobs.status()
+    ctx["answers_saved"] = state.qa_bank_exists()
+    ctx["answer_draft"] = "" if ctx["answers_saved"] else st.get("setup_answer_draft", "")
+    ctx["test_done"] = bool(st.get("setup_test_done"))
+    ctx["telemetry_on"] = telemetry_notice.enabled()
+    ctx["notice"] = telemetry_notice
+    return ctx
+
+
+@app.get("/setup")
+async def setup_page_view(request: Request):
+    if state.load_state().get("onboarding_dismissed"):
+        state.update_state(onboarding_dismissed=False)
+    return render(request, "setup.html", setup_context(request.query_params))
+
+
+@app.post("/setup/cv")
+async def setup_cv_upload(request: Request):
+    form = await request.form()
+    upload = await _save_cv_upload(form.get("cv_pdf"))
+    activity.log_event("action", name="cv_upload", ok=upload["ok"],
+                       reason=None if upload["ok"] else _log_reason(upload.get("message")))
+    flash("setup", cv_banner={"ok": upload["ok"], "message": upload["message"]})
+    return redirect("setup")
+
+
+@app.post("/setup/suggest")
+async def setup_suggest(request: Request):
+    """"Suggest from my CV" (and "Try again")."""
+    state.update_state(setup_suggest_open=True)
+    if not jobs.is_running():
+        _start_setup_suggest()
+    else:
+        state.update_state(setup_suggest_error="Something else is still running. "
+                           "Wait for it to finish, then try again.")
+    return redirect("setup", "#step-jobs")
+
+
+@app.post("/setup/jobs")
+async def setup_jobs_save(request: Request):
+    form = await request.form()
+    _harvest_setup_jobs()
+    errors, _profile = setup_page.save_jobs(
+        form, state.load_state().get("setup_suggestion"), state.cv_pdfs())
+    activity.log_event("action", name="setup_jobs_save", ok=not errors,
+                       reason="validation" if errors else None)
+    if errors:
+        return render(request, "setup.html", setup_context({}, posted=form, errors=errors))
+    render_result = actions.render_profile()
+    activity.log_event("action", name="profile_save", ok=bool(render_result["ok"]),
+                       reason=None if render_result.get("ok") else
+                       _log_reason(render_result.get("details") or render_result.get("message")))
+    state.update_state(profile_draft=None, profile_draft_source="", setup_suggest_open=False)
+    flash("setup", render_result=render_result)
+    # The answer bank is drafted from the CV; it is saved only on the user's click
+    # (documents contract: the files change only through Save).
+    pdf = _setup_cv()
+    if pdf and not state.qa_bank_exists() and not jobs.is_running() and state.application_connected():
+        ok, err = jobs.start_answer_bank_job(None, cv_pdf_path=pdf)
+        activity.log_event("action", name="answer_bank_from_cv", ok=ok,
+                           reason=None if ok else _log_reason(err))
+    return redirect("setup")
+
+
+@app.post("/setup/answers/draft")
+async def setup_answers_draft(request: Request):
+    pdf = _setup_cv()
+    ok, err = jobs.start_answer_bank_job(None, cv_pdf_path=pdf) if pdf else (False, "Add your CV first.")
+    activity.log_event("action", name="answer_bank_from_cv", ok=ok,
+                       reason=None if ok else _log_reason(err))
+    if err:
+        flash("setup", answer_banner={"ok": False, "message": err})
+    return redirect("setup", "#step-test")
+
+
+@app.post("/setup/answers/save")
+async def setup_answers_save(request: Request):
+    form = await request.form()
+    content = form.get("qa_bank_editor", "")
+    if not content.strip():
+        flash("setup", answer_banner={"ok": False, "message": "Nothing to save: the text is empty."})
+    elif not state.qa_bank_exists():  # never over an answer bank saved meanwhile
+        _save_answer_bank(content)
+        flash("setup", answer_banner={"ok": True, "message": "Your answers are saved."})
+    return redirect("setup", "#step-test")
+
+
+@app.post("/setup/test")
+async def setup_test(request: Request):
+    if live.round_busy():
+        ok, err = False, "A run is already in progress."
+    else:
+        ok, err = jobs.start_test_run_job()
+    activity.log_event("action", name="test_run", ok=ok, reason=_log_reason(err))
+    if ok:
+        state.update_state(setup_test_done=False)
+    else:
+        flash("setup", test_banner={"ok": False, "message": err})
+    return redirect("setup", "#step-test")
+
+
+@app.post("/privacy/telemetry")
+async def privacy_telemetry(request: Request):
+    """The "Send usage statistics" switch: TELEMETRY in the user's run_config.txt."""
+    form = await request.form()
+    on = form.get("telemetry") == "on"
+    ok = telemetry_notice.set_enabled(on)
+    activity.log_event("action", name="telemetry_switch", ok=ok, on=on)
+    back = "setup" if form.get("back") == "setup" else "connections"
+    if not ok:
+        flash(back, telemetry_banner="The switch could not be saved. Try again.")
+    return redirect(back, "#privacy")
+
+
+# ------------------------------------------------------------------------------
 # PROFILE — PAGES-001 step 4 (owner plan, 2026-12-10). The group has three tabs in
 # this order: CVs (THE LANDING, GET /profile) · About you (GET/POST /profile/about —
 # the old /profile form; POST /profile still works for pages open across the move)
@@ -1815,6 +2040,9 @@ def profile_context(form, errors, render_result, saved, cv_extract_banner=None, 
     ctx["job_status"] = jobs.status()
     ctx["cv_extract_banner"] = cv_extract_banner
     ctx["stop_banner"] = stop_banner
+    ctx["experience_level_choices"] = profile_io.EXPERIENCE_LEVELS
+    if not ctx["edit_mode"] and not form.get("posting_languages") and not errors:
+        form["posting_languages"] = ["en"]  # searches are English for now
     ctx["cv_pool"] = state.cv_pdfs()
     ctx["cv_selected"] = cv_selected or (ctx["cv_pool"][-1] if ctx["cv_pool"] else None)
     # LANG-001: the "Job languages" checkboxes + any saved code the checkbox list
@@ -3079,18 +3307,12 @@ def _intelligence_providers():
     return out
 
 
-def connections_context(action_name=None, action_result=None, selected_provider=None,
-                        usage_period="day", edit_mode=False):
-    ctx = base_context("connections")
-    _status, st = state.compute_status()
-    ctx["chrome_installed"] = state.chrome_installed()
+def _intelligence_context(ctx, selected_provider=None, edit_mode=False):
+    """What the Intelligence card (_intelligence_card.html) reads — on Connections
+    and, since ANY-USER-001, on the setup page."""
+    st = state.load_state()
     ctx["test_mode"] = actions.test_mode()
-    ctx["action_name"] = action_name
-    ctx["action_result"] = action_result
-
-    # 3.1 Job boards — the LinkedIn card's status sits on the title row's right.
-    ctx["linkedin_connected"] = bool(_status["linkedin_confirmed"])
-
+    ctx["key_help"] = key_store.KEY_HELP
     # 3.2 Intelligence — the ONE AI (ONEAI-001). The card renders the provider rows
     # (each with its OWN status), the selected provider's model select and its
     # connect section. ?provider= wins (the browsed provider), else the saved AI,
@@ -3128,6 +3350,25 @@ def connections_context(action_name=None, action_result=None, selected_provider=
     ctx["connection_test"] = None if _CONN_TEST["running"] else (st.get("connection_test") or {})
     ctx["intel_label"] = _INTELLIGENCE_LABELS.get(ctx["intel_selected"], ctx["intel_selected"])
 
+
+def connections_context(action_name=None, action_result=None, selected_provider=None,
+                        usage_period="day", edit_mode=False, telemetry_banner=None):
+    ctx = base_context("connections")
+    _status, st = state.compute_status()
+    ctx["chrome_installed"] = state.chrome_installed()
+    ctx["test_mode"] = actions.test_mode()
+    ctx["action_name"] = action_name
+    ctx["action_result"] = action_result
+
+    # 3.1 Job boards — the LinkedIn card's status sits on the title row's right.
+    ctx["linkedin_connected"] = bool(_status["linkedin_confirmed"])
+
+    _intelligence_context(ctx, selected_provider, edit_mode)
+
+    ctx["telemetry_on"] = telemetry_notice.enabled()
+    ctx["notice"] = telemetry_notice
+    ctx["telemetry_banner"] = telemetry_banner
+
     # 3.3 AI usage — synced from the trace files into the user's applications.db,
     # then totalled by period with SQL (day = last 24 h, week = 7, month = 30).
     usage.sync()
@@ -3147,7 +3388,8 @@ async def connections(request: Request):
     return render(request, "connections.html",
                   connections_context(flashed.get("action_name"), flashed.get("action_result"),
                                       selected_provider=selected or None,
-                                      usage_period=period, edit_mode=edit))
+                                      usage_period=period, edit_mode=edit,
+                                      telemetry_banner=flashed.get("telemetry_banner")))
 
 
 @app.post("/connections/application-brain")
@@ -4341,13 +4583,8 @@ async def documents_answer_bank_generate(request: Request):
     return _documents_redirect({"ok": False, "message": err} if err else None)
 
 
-@app.post("/documents/answer-bank/save")
-async def documents_answer_bank_save(request: Request):
-    form = await request.form()
-    content = form.get("qa_bank_editor", "")
-    if not content.strip():
-        return _documents_redirect({"ok": False, "message": "Nothing to save — the editor is empty."})
-
+def _save_answer_bank(content):
+    """The one Save of the answer bank (Documents and /setup): both files, one request."""
     os.makedirs(os.path.dirname(paths.QA_BANK_MD), exist_ok=True)
     with open(paths.QA_BANK_MD, "w", encoding="utf-8") as fh:
         fh.write(content)
@@ -4359,6 +4596,17 @@ async def documents_answer_bank_save(request: Request):
     job = jobs.current_job()
     if job and job.get("name") == "answer_bank":
         state.update_state(job=None)
+    state.update_state(setup_answer_draft="")
+
+
+@app.post("/documents/answer-bank/save")
+async def documents_answer_bank_save(request: Request):
+    form = await request.form()
+    content = form.get("qa_bank_editor", "")
+    if not content.strip():
+        return _documents_redirect({"ok": False, "message": "Nothing to save — the editor is empty."})
+
+    _save_answer_bank(content)
 
     return _documents_redirect({"ok": True, "message": "Answer bank saved."}, show_home_link=True)
 
@@ -4479,7 +4727,10 @@ _DASH_DATE_CLAUSES = {
 _DASH_MODE_CLAUSES = {
     "prepared": "status = 'prepared'",
     "submitted": "status = 'applied'",
+    "discarded": "status = 'discarded'",
 }
+# ANY-USER-001 C4: a job the user discarded never counts and only shows when asked for.
+_DASH_NOT_DISCARDED = "status != 'discarded'"
 _DASH_LIMIT_DEFAULT = 50
 _DASH_LIMIT_MAX = 500
 
@@ -4598,6 +4849,8 @@ def _dashboard_rows(filters):
         mode_clause = _DASH_MODE_CLAUSES.get(filters["mode"])
         if mode_clause:
             where.append(mode_clause)
+        if filters["mode"] != "discarded":
+            where.append(_DASH_NOT_DISCARDED)
         where_sql = (" WHERE " + " AND ".join(where)) if where else ""
 
         cur = con.execute(
@@ -4628,13 +4881,15 @@ def _dashboard_rows(filters):
             r["system"] = (r.get("system") or "").replace(".", ".\u200b")
             r["outcome"] = (r.get("outcome") or "").replace("_", "_\u200b")
             r["model"] = (r.get("model") or "").replace("/", "/\u200b")
-        total = con.execute("SELECT COUNT(*) FROM applications").fetchone()[0]
+        total = con.execute(
+            "SELECT COUNT(*) FROM applications WHERE " + _DASH_NOT_DISCARDED).fetchone()[0]
         this_week = con.execute(
-            "SELECT COUNT(*) FROM applications WHERE "
-            "date(COALESCE(applied_at, status_updated_at)) >= date('now', '-7 days')"
+            "SELECT COUNT(*) FROM applications WHERE " + _DASH_NOT_DISCARDED +
+            " AND date(COALESCE(applied_at, status_updated_at)) >= date('now', '-7 days')"
         ).fetchone()[0]
         companies = con.execute(
-            "SELECT COUNT(DISTINCT company) FROM applications WHERE company IS NOT NULL AND company != ''"
+            "SELECT COUNT(DISTINCT company) FROM applications WHERE company IS NOT NULL "
+            "AND company != '' AND " + _DASH_NOT_DISCARDED
         ).fetchone()[0]
     finally:
         con.close()
@@ -4821,6 +5076,154 @@ async def dont_apply_save(request: Request):
     flash("dont_apply", render_result=_render_step_banner(render_result,
                                                           "Don't-apply list saved."))
     return redirect("dont_apply_page")
+
+
+# ------------------------------------------------------------------------------
+# JOBS — ANY-USER-001 C4 + C7: the Home page's job blocks, the "Ready for you" and
+# "Almost matched" tabs, and the three ways to start ONE job ("Apply to one job",
+# "Apply anyway", "Submit for me"). Thin routes: the checks, the words and the data
+# live in app/lib (single, ready, decisions, rounds, words). POST -> 303 -> GET; the
+# session gate covers these like every other route.
+# ------------------------------------------------------------------------------
+
+HIDDEN_JOBS_MAX = 2000
+
+
+def _hidden_jobs():
+    hidden = state.load_state().get("hidden_jobs")
+    return [j for j in hidden if isinstance(j, str)] if isinstance(hidden, list) else []
+
+
+def _almost_jobs():
+    rows = decisions.almost(prepared_jobs.taken_ids(), set(_hidden_jobs()))
+    for row in rows:
+        row["link"] = single.job_link(row)
+        row["why"] = words.sentence(words.reason(row["code"]))
+        row["when"] = words.when_utc(row["at"])
+    return rows
+
+
+def _home_job_blocks(ctx):
+    st = state.load_state()
+    ctx["last_run"] = rounds.card(bool(ctx["status"]["schedule_installed"]),
+                                  effective_run_time(st["schedule_run_time"]),
+                                  live.round_busy())
+    ctx["ready_jobs"] = prepared_jobs.jobs()
+    ctx["almost_count"] = len(_almost_jobs())
+    ctx["apply_mode"] = single.run_mode()
+    ctx["apply_blocked"] = single.busy_reason()
+    ctx["single_banner"] = single.banner("home")
+
+
+def _jobs_context(origin):
+    ctx = base_context("dashboard")
+    ctx["subtab"] = origin
+    ctx["blocked"] = single.busy_reason()
+    ctx["single_banner"] = single.banner(origin)
+    ctx["job_status"] = jobs.status()
+    flashed = flash_pop(origin)
+    ctx["error"] = flashed.get("error")
+    ctx["notice"] = flashed.get("notice")
+    ctx["undo"] = flashed.get("undo")
+    ctx["stop_banner"] = flashed.get("stop_banner")
+    return ctx
+
+
+@app.get("/dashboard/ready")
+async def ready_page(request: Request):
+    ctx = _jobs_context("ready")
+    ctx["jobs"] = prepared_jobs.jobs()
+    return render(request, "ready.html", ctx)
+
+
+@app.get("/dashboard/almost")
+async def almost_page(request: Request):
+    ctx = _jobs_context("almost")
+    ctx["jobs"] = _almost_jobs()
+    ctx["mode"] = single.run_mode()
+    return render(request, "almost.html", ctx)
+
+
+def _started(origin, ok, error, action):
+    activity.log_event("action", name=action, ok=ok, reason=_log_reason(error))
+    if not ok:
+        flash(origin, **({"apply_error": error} if origin == "home" else {"error": error}))
+    return redirect(origin)
+
+
+@app.post("/apply/link")
+async def apply_link(request: Request):
+    form = await request.form()
+    ok, error = single.start_link(form.get("url"), form.get("confirm_live"), "home")
+    return _started("home", ok, error, "apply_link")
+
+
+@app.post("/dashboard/almost/apply")
+async def almost_apply(request: Request):
+    form = await request.form()
+    job_id = form.get("job_id")
+    row = next((r for r in _almost_jobs() if r["job_id"] == job_id), None)
+    if row is None or not row["link"]:
+        ok, error = False, "That job is not on this list any more."
+    else:
+        ok, error = single.start_link(row["link"], form.get("confirm_live"), "almost",
+                                      title=row["title"], company=row["company"])
+    return _started("almost", ok, error, "apply_anyway")
+
+
+@app.post("/dashboard/almost/hide")
+async def almost_hide(request: Request):
+    form = await request.form()
+    job_id = form.get("job_id")
+    if any(r["job_id"] == job_id for r in _almost_jobs()):
+        state.update_state(hidden_jobs=(_hidden_jobs() + [job_id])[-HIDDEN_JOBS_MAX:])
+        flash("almost", notice="Hidden. It will not show here again.")
+    else:
+        flash("almost", error="That job is not on this list any more.")
+    return redirect("almost")
+
+
+@app.post("/dashboard/ready/submit")
+async def ready_submit(request: Request):
+    form = await request.form()
+    ok, error = single.start_approved(form.get("job_id"), form.get("confirm_live"))
+    return _started("ready", ok, error, "submit_for_me")
+
+
+async def _ready_change(request, action, done_text):
+    """sent / discard / restore: the engine's script writes, this only asks it."""
+    form = await request.form()
+    job_id = form.get("job_id")
+    ok, error = False, "That job is not waiting for you any more."
+    if single.valid_job_id(job_id):
+        job = jobs.current_job() or {}
+        if jobs.is_running() and job.get("job_id") == job_id:
+            error = "This application is being sent right now. Wait for it to finish."
+        else:
+            ok = await run_in_threadpool(prepared_jobs.act, action, job_id)
+    activity.log_event("action", name="prepared_" + action, ok=ok)
+    if not ok:
+        flash("ready", error=error)
+    elif action == "discard":
+        flash("ready", notice=done_text, undo=job_id)
+    else:
+        flash("ready", notice=done_text)
+    return redirect("ready")
+
+
+@app.post("/dashboard/ready/sent")
+async def ready_sent(request: Request):
+    return await _ready_change(request, "sent", "Marked as sent. You find it under Applications.")
+
+
+@app.post("/dashboard/ready/discard")
+async def ready_discard(request: Request):
+    return await _ready_change(request, "discard", "Discarded. It will not be prepared again.")
+
+
+@app.post("/dashboard/ready/restore")
+async def ready_restore(request: Request):
+    return await _ready_change(request, "restore", "Brought back.")
 
 
 # ------------------------------------------------------------------------------

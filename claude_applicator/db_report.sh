@@ -20,6 +20,7 @@ HAS_OUTCOMES="$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='ta
   echo "==== applications.db   ($(date '+%Y-%m-%d %H:%M:%S %Z')) ===="
   echo "source: $DB"
   echo "(DB stores SUCCESSFUL applications only — applied / prepared."
+  echo " discarded = prepared jobs you turned down; left out of the statistics."
   echo " Gated & skipped jobs are NOT here; they live in claude_applicator/output/run_*.log.)"
   echo
   echo "-- status breakdown (all time) --"
@@ -36,16 +37,16 @@ HAS_OUTCOMES="$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='ta
   sqlite3 -column -header "$DB" \
     "SELECT COALESCE(cv_file,'(unrecorded)') AS cv, COALESCE(apply_email,'(unrecorded)') AS email,
             COUNT(*) AS n
-     FROM applications GROUP BY cv, email ORDER BY n DESC;"
+     FROM applications WHERE status <> 'discarded' GROUP BY cv, email ORDER BY n DESC;"
   echo
   echo "-- by AI and application system (all time) --"
   sqlite3 -column -header "$DB" \
     "SELECT COALESCE(worker,'(none)') AS worker, COALESCE(model,'(none)') AS model, COUNT(*) AS n
-     FROM applications GROUP BY worker, model ORDER BY n DESC;"
+     FROM applications WHERE status <> 'discarded' GROUP BY worker, model ORDER BY n DESC;"
   echo
   sqlite3 -column -header "$DB" \
     "SELECT COALESCE(ats_host,'(none)') AS ats_host, COUNT(*) AS n
-     FROM applications GROUP BY ats_host ORDER BY n DESC;"
+     FROM applications WHERE status <> 'discarded' GROUP BY ats_host ORDER BY n DESC;"
   echo
   echo "================= OUTCOME / MARKET RESPONSE  (F-4) ================="
   if [ "$HAS_OUTCOMES" = "1" ]; then
@@ -53,10 +54,10 @@ HAS_OUTCOMES="$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='ta
     echo
     echo "-- response funnel (rollup across all applications) --"
     sqlite3 -column -header "$DB" \
-      "WITH tot AS (SELECT COUNT(*) c FROM applications)
+      "WITH tot AS (SELECT COUNT(*) c FROM applications WHERE status <> 'discarded')
        SELECT COALESCE(outcome,'no_response') AS outcome, COUNT(*) AS n,
               printf('%.0f%%', 100.0*COUNT(*)/(SELECT c FROM tot)) AS pct
-       FROM applications GROUP BY COALESCE(outcome,'no_response')
+       FROM applications WHERE status <> 'discarded' GROUP BY COALESCE(outcome,'no_response')
        ORDER BY CASE COALESCE(outcome,'no_response') WHEN 'no_response' THEN 0 WHEN 'acknowledged' THEN 1
                 WHEN 'assessment' THEN 2 WHEN 'invited' THEN 3 WHEN 'interviewing' THEN 4
                 WHEN 'rejected' THEN 5 WHEN 'offer' THEN 6 WHEN 'withdrawn' THEN 7 ELSE 9 END;"
@@ -64,9 +65,9 @@ HAS_OUTCOMES="$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='ta
     sqlite3 "$DB" \
       "SELECT 'responded (outcome <> no_response): '
               || (SELECT COUNT(*) FROM applications WHERE COALESCE(outcome,'no_response')<>'no_response')
-              || '/' || (SELECT COUNT(*) FROM applications)
+              || '/' || (SELECT COUNT(*) FROM applications WHERE status <> 'discarded')
               || ' (' || printf('%.0f%%', 100.0*(SELECT COUNT(*) FROM applications WHERE COALESCE(outcome,'no_response')<>'no_response')
-                                 /(SELECT COUNT(*) FROM applications)) || ')'
+                                 /(SELECT COUNT(*) FROM applications WHERE status <> 'discarded')) || ')'
               || '   |   any email back: ' || (SELECT COUNT(DISTINCT job_id) FROM application_events)
               || '   |   reached interview/invite: '
               || (SELECT COUNT(DISTINCT job_id) FROM application_events
@@ -101,7 +102,7 @@ HAS_OUTCOMES="$(sqlite3 "$DB" "SELECT COUNT(*) FROM sqlite_master WHERE type='ta
               SUM(outcome='acknowledged') AS ackd,
               SUM(outcome='rejected') AS rej,
               SUM(COALESCE(outcome,'no_response')='no_response') AS pend
-       FROM applications GROUP BY company
+       FROM applications WHERE status <> 'discarded' GROUP BY company
        HAVING COUNT(*)>1 OR SUM(outcome IN ('invited','interviewing','offer','assessment'))>0
        ORDER BY itw DESC, asmt DESC, rej DESC, apps DESC, company;"
     echo

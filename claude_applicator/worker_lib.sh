@@ -481,7 +481,18 @@ _worker_argv() {
   # (the claude branch, expanded from the environment) and the pi guard extension
   # (rails). Absolute, so neither branch depends on its cwd; an override set by the
   # caller wins (the self-test fails the round if the file is missing).
-  export JOBAPPLY_INIT_PAGE="${JOBAPPLY_INIT_PAGE:-$WORKER_LIB_DIR/browser_front_init.js}"
+  # ANY-USER-001: a run that is not explicitly live gets browser_prepare_init.js, which also
+  # stops the final Submit inside the page. Decided at EVERY launch — our own two files never
+  # count as a caller's override, because an earlier probe in this shell exported one.
+  case "${JOBAPPLY_INIT_PAGE:-}" in
+    ""|"$WORKER_LIB_DIR/browser_front_init.js"|"$WORKER_LIB_DIR/browser_prepare_init.js")
+      if [[ "$(worker_knob MODE)" == "live" || -n "${JOBAPPLY_APPROVED_JOB:-}" ]]; then
+        JOBAPPLY_INIT_PAGE="$WORKER_LIB_DIR/browser_front_init.js"
+      else
+        JOBAPPLY_INIT_PAGE="$WORKER_LIB_DIR/browser_prepare_init.js"
+      fi ;;
+  esac
+  export JOBAPPLY_INIT_PAGE
   case "$worker" in
     claude)
       # The knob IS honored on this branch (BRAIN-001a): WORKER_MODEL pins the claude

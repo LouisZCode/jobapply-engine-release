@@ -123,7 +123,9 @@ def _parse_entries(text, profile_path):
             i += 1
             continue
         indent = len(line) - len(line.lstrip(" "))
-        if indent <= sq_indent:
+        # The app saves the profile with PyYAML, which puts a list's dashes at the KEY's own
+        # indent ("indentless"), so a dash there is an entry, not the end of the block.
+        if indent < sq_indent or (indent == sq_indent and not re.match(r"-(\s|$)", stripped)):
             break
         if item_indent is None:
             if not stripped.startswith("-"):

@@ -44,6 +44,8 @@ APPLICATIONS_DB = os.path.join(ENGINE_DIR, "applications.db")
 RUN_CONFIG = os.path.join(ENGINE_DIR, "run_config.txt")
 LAUNCH_CHROME_SH = os.path.join(ENGINE_DIR, "launch_chrome.sh")
 RUN_SCHEDULED_SH = os.path.join(ENGINE_DIR, "run_scheduled.sh")
+# ANY-USER-001 C4: one job, started by the user.
+APPLY_ONE_SH = os.path.join(ENGINE_DIR, "apply_one.sh")
 # BRAIN-003: the engine's worker library — probe_intelligence() runs its `probe`
 # sub-command (ONE real call through the run's own path) before a key is stored.
 WORKER_LIB_SH = os.path.join(ENGINE_DIR, "worker_lib.sh")

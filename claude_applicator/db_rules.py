@@ -22,7 +22,8 @@ order, plus the LIVE-001 language stamp, LANG-001):
                      rule fails CLOSED (re-running job_language.py is safe and
                      cheap); empty/unset languages = gate off
   1 DUPLICATE        job_id already has a row (any status incl. a B1 `pending`
-                     row) → dedup_violation
+                     row, and a `discarded` one) → dedup_violation; `discarded`
+                     rows count for nothing else (ghost, reapply, the limits)
   2 REAPPLY          the company interviewed us then rejected us inside
                      REAPPLY_INTERVIEW_REJECT_COOLDOWN_DAYS (run_config.txt)
                      → skipped_reapply_cooldown
@@ -280,7 +281,7 @@ def lang_stamp_denial(job_id, *, data_root, allowed_languages):
     return LANG_CHECK_MESSAGE.format(allowed_languages, job_id)
 
 
-def row_denials(conn, row, profile_path, config_path):
+def row_denials(conn, row, profile_path, config_path, waive_duplicate_of=None):
     """The deny message for the FIRST rule (template step-4.2 order) an applications
     row would break against an OPEN READ-ONLY connection, or None to allow. `row` is
     a plain {column: value} dict — the parsed SQL fields on the guard path, the
@@ -288,7 +289,10 @@ def row_denials(conn, row, profile_path, config_path):
     template's own documented SQL (steps 2 / 4.2) with the run_config values
     substituted as plain integers; a missing/unparsable knob turns that one rule
     off. Every failure inside lands in the caller's fail-open net."""
+    # waive_duplicate_of (record.py only, ANY-USER-001 C4): the job the user approved for
+    # submit. Its own `prepared` row is not a duplicate and never counts against itself.
     job_id = row.get("job_id")
+    own = waive_duplicate_of if waive_duplicate_of == job_id else None
     company = row.get("company")
     title = row.get("title")
 
@@ -298,7 +302,7 @@ def row_denials(conn, row, profile_path, config_path):
     if job_id:
         found = conn.execute("SELECT status FROM applications WHERE job_id = ?",
                              (job_id,)).fetchone()
-        if found:
+        if found and not (own and found[0] == "prepared"):
             return ("GUARD BLOCKED: DUPLICATE — job {} is already in applications "
                     "(status={}). Log dedup_violation: {} and continue with the next "
                     "job.").format(job_id, _one_line(found[0]) or "unknown", job_id)
@@ -321,7 +325,8 @@ def row_denials(conn, row, profile_path, config_path):
             "JOIN application_events e_int ON e_int.job_id=a.job_id "
             "AND e_int.event_type IN ('interview_scheduled','interview_done') "
             "AND e_int.event_at <= e_rej.event_at "
-            "WHERE julianday('now') - julianday(e_rej.event_at) <= {} "
+            "WHERE a.status <> 'discarded' "
+            "AND julianday('now') - julianday(e_rej.event_at) <= {} "
             "GROUP BY a.company".format(int(cooldown), int(cooldown))).fetchall()
         for name, eligible in rows:
             if _company_key(name) == ck:
@@ -367,11 +372,12 @@ def row_denials(conn, row, profile_path, config_path):
     if min_applies and seasoning:
         for name, n, first in conn.execute(
                 "SELECT company, COUNT(*) AS n, date(MIN(applied_at)) AS first_applied "
-                "FROM applications GROUP BY company COLLATE NOCASE "
+                "FROM applications WHERE status <> 'discarded' AND job_id IS NOT ? "
+                "GROUP BY company COLLATE NOCASE "
                 "HAVING COUNT(*) >= {} "
                 "AND SUM(CASE WHEN outcome <> 'no_response' THEN 1 ELSE 0 END) = 0 "
                 "AND julianday('now') - julianday(MIN(applied_at)) >= {}".format(
-                    int(min_applies), int(seasoning))).fetchall():
+                    int(min_applies), int(seasoning)), (own,)).fetchall():
             if _company_key(name) == ck:
                 return ("GUARD BLOCKED: GHOST — {} has swallowed {} applications, all "
                         "silent since {} ({}+ days, no answer at all). Log "
@@ -389,9 +395,9 @@ def row_denials(conn, row, profile_path, config_path):
         if new_key:
             for r_id, r_title, r_at in conn.execute(
                     "SELECT job_id, title, applied_at FROM applications "
-                    "WHERE company = ? COLLATE NOCASE "
+                    "WHERE company = ? COLLATE NOCASE AND job_id IS NOT ? "
                     "AND applied_at >= datetime('now', '-{} days')".format(int(window)),
-                    (company,)).fetchall():
+                    (company, own)).fetchall():
                 r_key = _title_key(r_title or "")
                 if r_key and r_key == new_key:
                     return ("GUARD BLOCKED: REAPPLY — same role already applied at {} "
@@ -404,7 +410,7 @@ def row_denials(conn, row, profile_path, config_path):
     return None
 
 
-def check_new_row(db_path, row, *, data_root, env=None):
+def check_new_row(db_path, row, *, data_root, env=None, waive_duplicate_of=None):
     """Every rule a NEW applications row must satisfy BEFORE it is written.
 
     db_path    the applications.db the row would land in (read READ-ONLY; a missing,
@@ -436,7 +442,8 @@ def check_new_row(db_path, row, *, data_root, env=None):
         try:
             message = row_denials(conn, row,
                                   os.path.join(data_root, "profile.yaml"),
-                                  os.path.join(data_root, "run_config.txt"))
+                                  os.path.join(data_root, "run_config.txt"),
+                                  waive_duplicate_of)
             if message:
                 reasons.append(message)
         finally:
@@ -472,12 +479,17 @@ _DAILY_COUNT_SQL = {
 }
 # The round's own count: rows CREATED since the round started (first_seen is stamped
 # once by record.py and never changes, so pending -> applied does not move a row in
-# or out). Old rows leaving the 24-hour window cannot change it; rows of other rounds
+# or out). The one exception is the approved job (ANY-USER-001 C4): it was created on
+# an earlier day, so it counts by status_updated_at once it left `prepared`. Old rows leaving the 24-hour window cannot change it; rows of other rounds
 # and other days are older than the start stamp.
+# Parameters: round start, approved job id ('' = none), round start.
 _ROUND_COUNT_SQL = {
     "live": ("SELECT COUNT(*) FROM applications WHERE "
-             "status IN ('applied','pending') AND first_seen >= ?"),
-    "prepare": "SELECT COUNT(*) FROM applications WHERE status='prepared' AND first_seen >= ?",
+             "status IN ('applied','pending') AND "
+             "(first_seen >= ? OR (job_id = ? AND status_updated_at >= ?))"),
+    "prepare": ("SELECT COUNT(*) FROM applications WHERE "
+                "(status='prepared' AND first_seen >= ?) OR "
+                "(job_id = ? AND status IN ('applied','pending') AND status_updated_at >= ?)"),
 }
 
 
@@ -518,7 +530,9 @@ def limit_denial(conn, kind, *, data_root, env=None):
                         "(JOBAPPLY_ROUND_LIMIT / JOBAPPLY_ROUND_START) — {}").format(
                             LIMIT_END_HINT)
             limit = int(round_raw)
-            done = conn.execute(_ROUND_COUNT_SQL[mode], (round_start,)).fetchone()[0]
+            approved = (env.get("JOBAPPLY_APPROVED_JOB") or "").strip()
+            done = conn.execute(_ROUND_COUNT_SQL[mode],
+                                (round_start, approved, round_start)).fetchone()[0]
             if done >= limit:
                 return ("LIMIT REACHED: this round's {} applications are done — "
                         "{}").format(limit, LIMIT_END_HINT)

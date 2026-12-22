@@ -1,0 +1,7 @@
+{# ERRORS-001: ONE plain sentence; the raw text only inside a collapsed Details block. #}
+{% macro result_banner(kind, message, details, cls="") %}
+<div class="banner {{ kind }}{{ (' ' ~ cls) if cls else '' }}">
+  <span class="banner-line">{{ message }}</span>
+  {% if details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ details }}</pre></details>{% endif %}
+</div>
+{% endmacro %}

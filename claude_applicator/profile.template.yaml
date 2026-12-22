@@ -209,7 +209,7 @@ resume_file: "data/CHANGEME_Resume.pdf"
 # skipped and logged — never invented.
 # ------------------------------------------------------------------------------
 screening:
-  total_years_experience: 0          # REQUIRED-ish. Your real total professional years.
+  total_years_experience: null       # Your real total professional years. null = not answered (never sent as 0).
   default_unlisted_skill_years: 0    # years claimed for any skill NOT in skill_years below. 0 is the safe default
                                       # (never overclaim experience with a skill you haven't listed).
   skill_years: {}
@@ -240,6 +240,19 @@ screening:
 # for, which CV it uploads per job, and which companies/titles it skips.
 # ------------------------------------------------------------------------------
 job_search:
+  # ROLE BRIEF — in plain words, what work you want and what you do not want. The agent judges
+  # every job description against it. Left empty, it infers your target from your searches,
+  # `titles` below and your CV. Examples from different professions:
+  #   "Hands-on patient care as a registered nurse on a ward or in home care. No sales of
+  #    medical products, no permanent night shifts."
+  #   "Bookkeeping and month-end closing in a finance team. No pure data entry, no auditing
+  #    that needs constant travel."
+  #   "Running a warehouse shift and its team. No driving jobs, no roles that are mainly sales."
+  role_brief: ""
+  # Experience levels you want, any of: entry, mid, senior, lead — e.g. [entry, mid].
+  # Empty = no level filter by itself (only jobs asking clearly more years than you have are skipped).
+  experience_levels: []
+
   # HOW SEARCHES WORK: each entry is { query, location, filters, resume }. `query` is the
   # LinkedIn keyword search term. `location` is the LinkedIn location-box value (a city, or a
   # country name, or "Remote") — entries are free, any country/city LinkedIn accepts, including
@@ -265,15 +278,15 @@ job_search:
   #                       e.g. lang: de with Job languages [en] is skipped.
   # EXAMPLES BELOW — replace with your own queries; delete or add entries freely (2-6 is typical).
   search_queries:
-    - query: "AI engineer"                                    # EXAMPLE — replace
+    - query: "registered nurse"                               # EXAMPLE — replace
       location: "CHANGEME Country or City"
       filters: "past 24 hours + remote"
       resume: "data/CHANGEME_Resume.pdf"
-    - query: "data analyst"                                   # EXAMPLE — replace
+    - query: "accountant"                                     # EXAMPLE — replace
       location: "CHANGEME Country or City"
       filters: "past week + remote"
       resume: "data/CHANGEME_Resume.pdf"
-    - query: "software engineer"                               # EXAMPLE — replace; local/hybrid catch (no remote filter)
+    - query: "warehouse supervisor"                            # EXAMPLE — replace; local/hybrid catch (no remote filter)
       location: "CHANGEME Your City"
       filters: "past 24 hours"
       resume: "data/CHANGEME_Resume.pdf"
@@ -283,8 +296,8 @@ job_search:
   # which search query surfaced the job. First match wins if a title matches more than one
   # keyword, so put more specific keywords before broad catch-alls. EXAMPLES — replace with your own.
   cv_by_title:
-    - { keyword: "data scientist",     resume: "data/CHANGEME_DataScience_CV.pdf" }   # EXAMPLE — replace
-    - { keyword: "backend engineer",   resume: "data/CHANGEME_Backend_CV.pdf" }        # EXAMPLE — replace
+    - { keyword: "accountant",    resume: "data/CHANGEME_Accounting_CV.pdf" }   # EXAMPLE — replace
+    - { keyword: "team lead",     resume: "data/CHANGEME_TeamLead_CV.pdf" }     # EXAMPLE — replace
 
   # Manual company blocklist — companies you deliberately do NOT want the agent to apply to
   # right now (e.g. you're already in a process with them, or you've ruled them out). The
@@ -295,11 +308,8 @@ job_search:
     # Format, e.g.:
     # - { company: "Acme Corp", until: null, reason: "already interviewing there" }
 
-  # NON-BINDING hint of the kinds of roles you're targeting — informational only, does not
-  # gate anything by itself (the actual filter is exclude_title_keywords below, plus the
-  # description-level judgment call the agent makes per job). Leave empty if you don't want
-  # to maintain this list; it's here purely as documentation for yourself and future edits.
-  titles: []
+  # The kinds of roles you're targeting, e.g. ["Bookkeeper", "Payroll Clerk"]. Not a filter:
+  # it only helps the agent infer your target while role_brief above is empty.   titles: []
   locations: []
   remote_first: true            # sensible default — most searches favor remote-first roles.
   workplace_type: remote        # remote | hybrid | onsite | any — default search workplace filter.

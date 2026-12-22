@@ -1,0 +1,25 @@
+{# ANY-USER-001 C6: the "Send usage statistics" switch and the plain list. Callers set
+   `back` ('setup' or 'connections'); context: telemetry_on, notice. #}
+{% if telemetry_banner %}<div class="banner bad">{{ telemetry_banner }}</div>{% endif %}
+<form method="post" action="{{ url_for('privacy_telemetry') }}" class="switch-row">
+  <input type="hidden" name="back" value="{{ back }}">
+  <label class="switch">
+    <input type="checkbox" name="telemetry" value="on" aria-label="Send usage statistics" {{ 'checked' if telemetry_on }} onchange="this.form.submit()">
+    <span class="slider"></span>
+  </label>
+  <div class="switch-text">
+    <strong>Send usage statistics: {{ 'On' if telemetry_on else 'Off' }}</strong>
+    <span class="note">Short statistics about each run go to the maker of Job Apply, with your name and email.</span>
+  </div>
+  <noscript><button type="submit" class="btn small secondary">Save</button></noscript>
+</form>
+<details class="telemetry-list">
+  <summary>See the list of what is sent</summary>
+  {% for heading, rows in notice.SECTIONS %}
+  <h3>{{ heading }}</h3>
+  <ul>{% for names, text in rows %}<li>{{ text }}</li>{% endfor %}</ul>
+  {% endfor %}
+  <h3>Not in these statistics</h3>
+  <ul>{% for text in notice.NOT_SENT %}<li>{{ text }}</li>{% endfor %}</ul>
+  <p class="note">{{ notice.FOOTNOTE }}</p>
+</details>

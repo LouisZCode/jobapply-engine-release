@@ -156,6 +156,8 @@ a:hover { color: var(--accent-hover); }
   background: var(--muted);
 }
 
+.nav-icon { width: 18px; height: 18px; flex-shrink: 0; }
+.sidenav ul a .dot { margin-left: auto; }
 .dot.on { background: var(--ok); }
 .dot.off { background: transparent; border: 1.5px solid var(--muted); }
 
@@ -1769,9 +1771,8 @@ code.inline {
    min) to whatever the Mac screen gives, so the rules are set for that
    real range:
 
-   ≤1100px  — small: the sidebar collapses to a 60px icon rail (labels
-              become tooltips + aria-labels; the status dots and the
-              active tint stay), so at the 960px minimum the content
+   ≤1100px  — small: the sidebar collapses to an 88px rail, icon above a
+              small label (status dots and active tint stay), so at the 960px minimum the content
               keeps ~830px of reading width instead of ~650.
    1101px+  — full 236px sidebar; the content columns cap per page type
               (960 reading · 1400 broad card/table pages · 1680 CV pages)
@@ -1813,12 +1814,89 @@ code.inline {
 .logout-icon, .updates-icon { display: none; width: 14px; height: 14px; }
 
 @media (max-width: 1100px) {
-  .sidenav { width: 60px; padding: 22px 8px; }
+  .sidenav { width: 88px; padding: 22px 6px; }
   .brand { justify-content: center; margin-left: 0; margin-right: 0; }
   .sidenav .nav-label { display: none; }
-  .sidenav ul a { justify-content: center; gap: 0; padding: 8px 0; }
+  .sidenav ul a { position: relative; flex-direction: column; justify-content: center; gap: 3px; padding: 8px 0; }
+  .sidenav ul a .nav-label { display: block; font-size: 11px; }
+  .sidenav ul a .dot { position: absolute; top: 7px; right: 20px; margin: 0; }
   .theme-switch { justify-content: center; padding-left: 0; }
   .sidenav-user, .sidenav-user-actions { flex-direction: column; gap: 8px; }
   .sidenav-user .btn { width: 30px; padding: 0; }
   .sidenav-user .btn :is(.logout-icon, .updates-icon) { display: block; margin: 0 auto; }
 }
+
+/* ------------------------------------------------------------------ */
+/* ANY-USER-001 jobs: the Home job blocks and the two job tabs. */
+.last-run.ok .last-run-headline { color: var(--ok); }
+.last-run.warn .last-run-headline { color: var(--warn); }
+.last-run.bad .last-run-headline { color: var(--bad); }
+.last-run-headline { font-size: 20px; font-weight: 600; margin: 4px 0; }
+.last-run-detail { margin: 0 0 8px; }
+.last-run-label { font-weight: 600; margin: 12px 0 4px; }
+.skip-list, .ready-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.skip-list li { padding: 2px 0; }
+.ready-list li { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.apply-one-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.apply-one-form input { flex: 1 1 260px; min-width: 0; width: auto; }
+.confirm-dialog {
+  max-width: 440px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+}
+.job-entry h2 { margin: 0 0 4px; overflow-wrap: anywhere; }
+.job-entry p { margin: 4px 0; }
+.job-facts { font-weight: 600; }
+.job-more { margin-top: 8px; }
+.job-more summary { cursor: pointer; font-weight: 600; }
+.answers { margin: 8px 0 0; }
+.answers dt { color: var(--muted); }
+.answers dd { margin: 0 0 8px; }
+.job-description { white-space: pre-wrap; max-height: 320px; overflow-y: auto; }
+.empty-title { font-weight: 600; margin: 0 0 4px; }
+.undo-banner { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+
+/* ------------------------------------------------------------------ */
+/* ANY-USER-001 setup: the one setup page, the folded About-you sections and the
+   statistics switch. Tokens only, so dark mode follows. */
+.setup-lede { color: var(--muted); margin: 0 0 8px; max-width: 70ch; }
+.setup-problem { margin-bottom: 12px; }
+.setup-steps { list-style: none; margin: 16px 0; padding: 0; }
+.setup-step.is-open { border-color: var(--accent); }
+.setup-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.setup-head h2 { margin: 0; font-size: 15px; }
+.setup-number { width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--panel-2); border: 1px solid var(--border); font-size: 12px; font-weight: 600; }
+.setup-summary { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
+.setup-state { margin-left: auto; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: var(--radius); color: var(--muted); }
+.is-done > .setup-head .setup-state { color: var(--ok); background: var(--ok-tint); }
+.is-now > .setup-head .setup-state { color: var(--accent); background: var(--accent-tint); }
+.setup-body { margin-top: 14px; }
+.setup-body > .card { margin: 0; }
+.setup-form fieldset { border: 0; margin: 0 0 14px; padding: 0; min-width: 0; }
+.setup-form legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.setup-answers { width: 100%; }
+.role-chips { list-style: none; margin: 0 0 12px; padding: 0; }
+.role-chips li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.role-chip { display: inline-flex; align-items: center; gap: 6px; margin: 0 8px 6px 0; padding: 4px 12px; border: 1px solid var(--input-border); border-radius: 999px; cursor: pointer; }
+.role-chips .role-chip { margin: 0; }
+.role-chip:has(input:checked) { border-color: var(--accent); background: var(--accent-tint); }
+.cv-extras dt { font-weight: 600; margin-top: 6px; }
+.cv-extras dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.setup-privacy { margin-top: 14px; }
+.telemetry-list summary, .fold > summary, .setup-form details > summary { cursor: pointer; }
+.telemetry-list h3 { margin: 12px 0 4px; font-size: 13px; }
+.fold > summary h2 { display: inline; }
+.fold { margin: 0 0 12px; }
+.fold[open] > summary { margin-bottom: 8px; }
+
+/* ANY-USER-001 home: the one "Continue setup" card while setup is open. */
+.setup-card { border-color: var(--accent); }
+.setup-card h2 { margin: 0 0 4px; }
+.setup-progress { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 0 14px; padding: 0; }
+.setup-progress li { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.setup-progress li.is-now { color: var(--text); font-weight: 600; }
+.setup-progress .home-check { width: 16px; height: 16px; }
+.key-help { margin: 8px 0 0; }

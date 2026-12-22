@@ -1,14 +1,10 @@
 {% extends "layout.html" %}
 {% import "_page_tabs.html" as page_tabs %}
-{% block title %}Application Dashboard — Job Apply{% endblock %}
+{% block title %}Jobs — Job Apply{% endblock %}
 {% block main_class %} content-broad{% endblock %}
 {% block content %}
-<h1>Application Dashboard</h1>
-{{ page_tabs.row([
-  {"key": "applications", "label": "Applications", "href": url_for('dashboard_page')},
-  {"key": "dont_apply", "label": "Don't apply to", "href": url_for('dont_apply_page')},
-  {"key": "feedback", "label": "Feedback", "href": url_for('feedback_page')},
-], subtab) }}
+<h1>Jobs</h1>
+{{ page_tabs.jobs(subtab) }}
 
 {% if not db_exists %}
   <div class="card">
@@ -74,6 +70,7 @@
         <option value="any" {{ 'selected' if filters.mode == 'any' }}>Any</option>
         <option value="prepared" {{ 'selected' if filters.mode == 'prepared' }}>Prepared</option>
         <option value="submitted" {{ 'selected' if filters.mode == 'submitted' }}>Submitted</option>
+        <option value="discarded" {{ 'selected' if filters.mode == 'discarded' }}>Discarded</option>
       </select>
     </div>
     <div class="dash-filter-actions">
@@ -82,7 +79,9 @@
     </div>
   </form>
 
-  {% if stats.total %}
+  {% if filters.mode == 'discarded' %}
+  <p class="dash-count">Showing {{ count_shown }} discarded job{{ '' if count_shown == 1 else 's' }}</p>
+  {% elif stats.total %}
   <p class="dash-count">
     {%- if filters_active or count_shown != stats.total -%}
       Showing {{ count_shown }} of {{ stats.total }} application{{ '' if stats.total == 1 else 's' }}

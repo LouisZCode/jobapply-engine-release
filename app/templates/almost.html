@@ -1,0 +1,62 @@
+{% extends "layout.html" %}
+{% import "_page_tabs.html" as page_tabs %}
+{% import "_jobs_bits.html" as bits %}
+{% block title %}Almost matched — Job Apply{% endblock %}
+{% block content %}
+<h1>Jobs</h1>
+{{ page_tabs.jobs(subtab) }}
+
+{{ bits.result(single_banner) }}
+{% if error %}<div class="banner bad" role="alert">{{ error }}</div>{% endif %}
+{% if notice %}<div class="banner ok" role="status">{{ notice }}</div>{% endif %}
+
+{% if job_status.running and job_status.name in ['single_apply', 'approved_submit'] %}
+  <div class="card">
+    {% set panel_names = ['single_apply', 'approved_submit'] %}
+    {% set panel_back = 'almost' %}
+    {% include "_job_panel.html" %}
+  </div>
+{% endif %}
+
+{% if not jobs %}
+  <div class="card">
+    <p class="empty-title">No jobs here.</p>
+    <p class="note">Jobs that nearly fit in the last 14 days show here, with the reason they were left out. Jobs you applied to or hid are not listed.</p>
+  </div>
+{% else %}
+  <p class="note">
+    These jobs nearly fit. They were left out in the last 14 days.
+    {% if mode == 'live' %}“Apply anyway” sends a real application.
+    {% elif mode == 'prepare' %}“Apply anyway” fills in the form and saves it under Ready for you. Nothing is sent.
+    {% endif %}
+  </p>
+  {% for job in jobs %}
+    <article class="card job-entry">
+      <h2>{{ job.title or 'Job without a title' }}</h2>
+      <p class="job-facts">{{ [job.company, job.location]|select|join(' · ') }}</p>
+      <p>{{ job.why }}</p>
+      {% if job.when %}<p class="note">Seen {{ job.when }}</p>{% endif %}
+      {% if job.link %}<p><a href="{{ job.link }}" target="_blank" rel="noopener noreferrer">Open the job</a></p>{% endif %}
+      <div class="actions-row">
+        {% if job.link %}
+        <form method="post" action="{{ url_for('almost_apply') }}">
+          <input type="hidden" name="job_id" value="{{ job.job_id }}">
+          {% if mode == 'live' %}
+            <button type="button" class="btn secondary" aria-haspopup="dialog" {{ 'disabled' if blocked }}
+                    onclick="document.getElementById('confirm-{{ loop.index }}').showModal()">Apply anyway</button>
+            {{ bits.confirm('confirm-%d' % loop.index, 'Send this application?', 'A real application will be sent to %s. It takes some minutes. One application at a time.' % (job.company or 'this company'), 'Send application', blocked) }}
+          {% else %}
+            <button type="submit" class="btn secondary" {{ 'disabled' if blocked }}>Apply anyway</button>
+          {% endif %}
+        </form>
+        {% endif %}
+        <form method="post" action="{{ url_for('almost_hide') }}">
+          <input type="hidden" name="job_id" value="{{ job.job_id }}">
+          <button type="submit" class="btn ghost">Hide</button>
+        </form>
+      </div>
+      {% if blocked %}<p class="note">{{ blocked }}</p>{% endif %}
+    </article>
+  {% endfor %}
+{% endif %}
+{% endblock %}

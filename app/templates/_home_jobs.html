@@ -1,0 +1,75 @@
+{# ANY-USER-001 C7: "Last run", "Ready for you", "Apply to one job" (Home). #}
+{% import "_jobs_bits.html" as bits %}
+
+{% if ready or ready_jobs or last_run.when %}
+<section class="card last-run {{ last_run.tone }}" id="last-run" aria-labelledby="last-run-title">
+  <div class="card-head">
+    <h2 id="last-run-title">Last run</h2>
+    {% if last_run.when %}<span class="note">{{ last_run.when }}</span>{% endif %}
+  </div>
+  <p class="last-run-headline">{{ last_run.headline }}</p>
+  {% if last_run.detail %}<p class="last-run-detail">{{ last_run.detail }}</p>{% endif %}
+  {% if last_run.signed_out %}
+    <p class="actions-row"><a class="btn" href="{{ url_for('connections') }}">Open Connections</a></p>
+  {% elif last_run.run_now %}
+    <p class="note"><a href="#daily-run">Go to Run now</a></p>
+  {% endif %}
+  {% if last_run.groups %}
+    <p class="last-run-label">Jobs left out</p>
+    <ul class="skip-list">
+      {% for group in last_run.groups %}<li><strong>{{ group.count }}</strong> {{ group.text }}</li>{% endfor %}
+      {% if last_run.more %}<li class="note">+ {{ last_run.more }} more</li>{% endif %}
+    </ul>
+  {% endif %}
+  {% if almost_count %}<p><a href="{{ url_for('almost_page') }}">See jobs that almost matched ({{ almost_count }})</a></p>{% endif %}
+  {% if last_run.foot %}<p class="note">{{ last_run.foot }}</p>{% endif %}
+</section>
+{% endif %}
+
+{% if ready_jobs %}
+<section class="card" id="ready-block" aria-labelledby="ready-block-title">
+  <div class="card-head">
+    <h2 id="ready-block-title">Ready for you</h2>
+    <span class="note">{{ ready_jobs|length }} waiting</span>
+  </div>
+  <ul class="ready-list">
+    {% for job in ready_jobs[:3] %}
+      <li><strong>{{ job.title or 'Job without a title' }}</strong>{% if job.company %} <span class="note">at {{ job.company }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <p><a href="{{ url_for('ready_page') }}">See all ready for you</a></p>
+</section>
+{% endif %}
+
+{% set single_running = job_status.running and job_status.name in ['single_apply', 'approved_submit'] %}
+{% if ready or single_banner or apply_error or single_running %}
+<section class="card" id="apply-one" aria-labelledby="apply-one-title">
+  <h2 id="apply-one-title">Apply to one job</h2>
+  {{ bits.result(single_banner) }}
+  {% if apply_error %}<div class="banner bad" role="alert">{{ apply_error }}</div>{% endif %}
+  {% if ready %}
+  <form method="post" action="{{ url_for('apply_link') }}" class="apply-one-form" id="apply-one-form">
+    <label for="apply-url" class="vh">Job link</label>
+    <input type="url" id="apply-url" name="url" required maxlength="2000" pattern="https://.+" placeholder="Paste a job link, https://…" autocomplete="off"
+      {% if apply_mode == 'live' %}onkeydown="if (event.key === 'Enter') { event.preventDefault(); document.getElementById('apply-open').click(); }"{% endif %}>
+    {% if apply_mode == 'live' %}
+      <button type="button" class="btn" id="apply-open" aria-haspopup="dialog" {{ 'disabled' if apply_blocked }}
+              onclick="if (this.form.reportValidity()) document.getElementById('confirm-apply').showModal()">Apply</button>
+      {{ bits.confirm('confirm-apply', 'Send a real application?', 'A real application will be sent for this job. It takes some minutes. One job at a time.', 'Send application', apply_blocked) }}
+    {% else %}
+      <button type="submit" class="btn" {{ 'disabled' if apply_blocked }}>Apply</button>
+    {% endif %}
+  </form>
+  <p class="note">
+    {% if apply_blocked %}{{ apply_blocked }}
+    {% elif apply_mode == 'live' %}This sends a real application.
+    {% else %}The form is filled in and saved under Ready for you. Nothing is sent.{% endif %}
+  </p>
+  {% endif %}
+  {% if single_running %}
+    {% set panel_names = ['single_apply', 'approved_submit'] %}
+    {% set panel_back = 'home' %}
+    {% include "_job_panel.html" %}
+  {% endif %}
+</section>
+{% endif %}

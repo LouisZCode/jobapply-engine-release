@@ -69,6 +69,8 @@ _PAGE_RULES = (
     ("/connections", "Connections"),
     ("/schedule", "Schedule"),
     ("/onboarding", "Onboarding"),
+    ("/setup", "Onboarding"),
+    ("/privacy", "Connections"),
     ("/login", "Login"),
     ("/login/continue", "Login"),
     ("/users/new", "Login"),

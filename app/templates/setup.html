@@ -1,0 +1,171 @@
+{% extends "layout.html" %}
+{% block title %}Set up — Job Apply{% endblock %}
+{# ANY-USER-001 C7: one page, five steps. Only one step is open; a finished step is
+   one line with "Change". Context: server.setup_context. #}
+{% from "_result_banner.html" import result_banner %}
+
+{% block content %}
+<h1>Set up Job Apply</h1>
+<p class="setup-lede">Job Apply searches LinkedIn and fills in application forms with AI, in your own
+Chrome. It starts with <strong>Prepare</strong>: nothing is sent until you say so.</p>
+<p class="setup-lede">Your CV and answers go to the AI provider you choose and to the employers you apply
+to. Short usage statistics go to the maker of Job Apply. You can switch them off below.</p>
+
+{% for p in problems %}
+<div class="banner warn setup-problem">
+  <strong>{{ 'Google Chrome is missing' if p.key == 'chrome' else p.label }}.</strong>
+  {{ p.why }} {{ p.install }}
+  {% if p.url %}<a href="{{ p.url }}" target="_blank" rel="noopener">Open {{ p.link }}</a>{% endif %}
+  <a class="btn small secondary" href="{{ url_for('setup_page_view') }}">Check again</a>
+</div>
+{% endfor %}
+
+{% if render_result and not render_result.ok %}
+  {{ result_banner('bad', 'Saved, but setup could not finish. Open step 4 and save again.', (render_result.stdout ~ "\n" ~ render_result.stderr).strip()) }}
+{% endif %}
+{% if opened != 'ai' and action_result and action_name in ('key_save', 'application_brain') and action_result.message %}
+  {{ result_banner('ok' if action_result.ok else 'bad', action_result.message, action_result.details if not action_result.ok else None) }}
+{% endif %}
+
+{% if not current %}
+<div class="banner ok">
+  <strong>Setup is finished.</strong> <a href="{{ url_for('home') }}">Go to Home</a>.
+  A daily time is optional: <a href="{{ url_for('schedule_page') }}">set it on Schedule</a>.
+</div>
+{% endif %}
+
+<ol class="setup-steps">
+{% for s in setup_steps %}
+  <li class="card setup-step is-{{ s.status }}{{ ' is-open' if s.open }}" id="step-{{ s.key }}" data-step="{{ s.key }}" data-status="{{ s.status }}">
+    <div class="setup-head">
+      <span class="setup-number" aria-hidden="true">{{ s.number }}</span>
+      <h2>{{ s.title }}</h2>
+      {% if s.status == 'done' and not s.open %}
+        <span class="setup-summary">
+          {%- if s.key == 'cv' %}{{ cv_pdfs | join(', ') }}
+          {%- elif s.key == 'ai' %}{{ ai_label }} is connected
+          {%- elif s.key == 'linkedin' %}Signed in
+          {%- elif s.key == 'jobs' %}{{ values.saved_searches | map(attribute='query') | join(', ') }}
+          {%- else %}Tried{% endif -%}
+        </span>
+      {% endif %}
+      <span class="setup-state">{{ {'done': 'Done', 'now': 'Now', 'later': 'Later'}[s.status] }}</span>
+      {% if s.status == 'done' and not s.open %}
+        <a class="btn small ghost" href="{{ url_for('setup_page_view') }}?open={{ s.key }}#step-{{ s.key }}" aria-label="Change: {{ s.title }}">Change</a>
+      {% endif %}
+    </div>
+
+    {% if s.open %}
+    <div class="setup-body">
+
+    {% if s.key == 'cv' %}
+      {% if cv_banner %}<div class="banner {{ 'ok' if cv_banner.ok else 'bad' }}">{{ cv_banner.message }}</div>{% endif %}
+      {% if cv_pdfs %}<p>You have: {{ cv_pdfs | join(', ') }}. You can add another one.</p>{% endif %}
+      <form method="post" action="{{ url_for('setup_cv_upload') }}" enctype="multipart/form-data" class="actions-row">
+        <input type="file" name="cv_pdf" accept="application/pdf,.pdf" aria-label="Your CV as a PDF" required
+               onchange="if (this.files.length) { this.form.requestSubmit(); }">
+        <button type="submit" class="btn">Upload my CV</button>
+      </form>
+      <form method="post" action="{{ url_for('profile_cv_new') }}" class="actions-row">
+        <button type="submit" class="btn small secondary">I do not have a CV yet</button>
+        <span class="note">Write one here. Save it, then come back to this page.</span>
+      </form>
+
+    {% elif s.key == 'ai' %}
+      <p>The AI reads job posts and your CV. Connect one.</p>
+      {% set card_page = url_for('setup_page_view') %}
+      {% set ret = '?return=setup' %}
+      {% include "_intelligence_card.html" %}
+
+    {% elif s.key == 'linkedin' %}
+      <div id="linkedin">
+      <p>{{ 'LinkedIn is signed in.' if linkedin_connected else 'Open LinkedIn and sign in once. This page notices by itself.' }}</p>
+      {% if action_result and action_name == 'linkedin_launch' and not (action_result.ok and linkedin_connected) %}
+        {{ result_banner('ok' if action_result.ok else 'bad',
+                         action_result.message or ('LinkedIn is open.' if action_result.ok else 'LinkedIn could not be opened.'),
+                         action_result.details if not action_result.ok else None) }}
+      {% endif %}
+      <form method="post" action="{{ url_for('connections_linkedin_launch') }}?return=setup" class="actions-row">
+        <button type="submit" class="btn {{ 'secondary' if linkedin_connected }}" {{ 'disabled' if not chrome_installed }}>
+          {{ 'Check again' if linkedin_connected else 'Open LinkedIn' }}
+        </button>
+      </form>
+      </div>
+
+    {% elif s.key == 'jobs' %}
+      {% include "_setup_jobs.html" %}
+
+    {% else %}
+      {% if answer_banner %}<div class="banner {{ 'ok' if answer_banner.ok else 'bad' }}">{{ answer_banner.message }}</div>{% endif %}
+      {% set panel_names = ['answer_bank', 'test_run'] %}
+      {% set panel_back = 'setup' %}
+      {% if job_status.running or (job_status.error and job_status.name in panel_names) %}
+        {% include "_job_panel.html" %}
+      {% endif %}
+
+      {% if not answers_saved %}
+        <h3>Your answers for application forms</h3>
+        {% if answer_draft %}
+          <p><strong>Draft from your CV: please read it.</strong> Nothing is saved until you press the button.
+          You can also <a href="{{ url_for('documents_page') }}">open it on the Background page</a>.</p>
+          <form method="post" action="{{ url_for('setup_answers_save') }}">
+            <textarea name="qa_bank_editor" class="setup-answers" rows="14" aria-label="Draft of your answers">{{ answer_draft }}</textarea>
+            <div class="actions-row"><button type="submit" class="btn">Use these answers</button></div>
+          </form>
+        {% elif not (job_status.running and job_status.name == 'answer_bank') %}
+          <p>There is no draft yet.</p>
+          <div class="actions-row">
+            <form method="post" action="{{ url_for('setup_answers_draft') }}">
+              <button type="submit" class="btn" {{ 'disabled' if job_status.running or not ai_ready }}>Draft them from my CV</button>
+            </form>
+            <a href="{{ url_for('documents_page') }}">Write them myself</a>
+          </div>
+        {% endif %}
+      {% endif %}
+
+      <h3>One test run</h3>
+      <p>It finds one job and fills in one application. Nothing is sent.</p>
+      {% if test_banner %}<div class="banner bad">{{ test_banner.message }}</div>{% endif %}
+      <form method="post" action="{{ url_for('setup_test') }}" class="actions-row">
+        <button type="submit" class="btn" {{ 'disabled' if job_status.running or not answers_saved or current not in (none, 'test') }}>
+          {{ 'Run the test again' if test_done else 'Run the test' }}
+        </button>
+        {% if not answers_saved %}<span class="note">Confirm your answers above first.</span>{% endif %}
+      </form>
+      {% if test_done %}
+        <p>The test is finished. <a href="{{ url_for('home') }}">Go to Home</a>.
+        If you want it to run every day, <a href="{{ url_for('schedule_page') }}">set a time on Schedule</a>.</p>
+      {% endif %}
+    {% endif %}
+
+    </div>
+    {% endif %}
+
+  </li>
+{% endfor %}
+</ol>
+
+<div class="card setup-privacy" id="privacy">
+  {% set back = 'setup' %}
+  {% include "_telemetry.html" %}
+</div>
+
+{% if current %}
+<p class="note"><a href="{{ url_for('onboarding_dismiss') }}">Not now, open the app</a></p>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if opened == 'ai' %}{% include "_intelligence_script.html" %}{% endif %}
+{% if opened == 'linkedin' and not linkedin_connected %}
+<script>
+(function () {
+  var t = setInterval(function () {
+    fetch("{{ url_for('linkedin_status') }}").then(function (r) { return r.json(); }).then(function (p) {
+      if (p.confirmed) { clearInterval(t); window.location.replace(window.location.pathname); }
+    }).catch(function () {});
+  }, 4000);
+})();
+</script>
+{% endif %}
+{% endblock %}

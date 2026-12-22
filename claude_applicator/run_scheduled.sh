@@ -34,15 +34,26 @@ source "$DIR/worker_lib.sh"
 # preflight stops: health note + rc 66, no worker. Legacy layout (JOBAPPLY_DATA unset)
 # skips quietly — render_templates.py would write into the repo (see refresh_program.sh).
 source "$DIR/refresh_program.sh"
+# ANY-USER-001 C5: one line per round in <data>/output/rounds.jsonl (round_summary.py), on
+# every exit path. Best effort: bounded by the script's own timeout, never changes the rc.
+round_summary_step() {   # $1 = rc, $2 = round ts, then extra round_summary.py arguments
+  [[ -f "$DIR/round_summary.py" ]] || return 0
+  local rc="$1" ts="$2"
+  shift 2
+  python3 "$DIR/round_summary.py" write --ts "$ts" --rc "$rc" --data "$DATA_ROOT" \
+    --run-log "$DATA_ROOT/output/run_${ts}.log" --run-log "$DIR/output/run_${ts}.log" "$@" </dev/null || true
+}
 if ! refresh_program; then
+  EARLY_TS=$(date +%Y%m%d_%H%M%S)
   JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply 66 "program refresh failed: your saved program could not be refreshed — open Profile and press Save, then try again" || true
+  round_summary_step 66 "$EARLY_TS"
   exit 66
 fi
 # MULTI-002b: bind the engine directory to THIS user's files (repo-relative personal
 # files become symlinks into the data root) before anything below reads one. Exits 1
 # with a clear message when the user's rendered CLAUDE.md is missing — never continue a
 # run that would use another user's (or the repo default's) files.
-bash "$DIR/bind_user.sh" || exit 1
+bash "$DIR/bind_user.sh" || { round_summary_step 1 "$(date +%Y%m%d_%H%M%S)" --code setup_incomplete; exit 1; }
 # Where the worker reads the run switches from: the user's run_config.txt when a data
 # root is set (absolute), the repo-relative file exactly as before when unset.
 RUN_CONFIG_PROMPT="${JOBAPPLY_DATA:+$JOBAPPLY_DATA/}run_config.txt"
@@ -69,6 +80,7 @@ LOG_DIR="$DATA_ROOT/output"; mkdir -p "$LOG_DIR"
 # change — can be lost by deleting the report of a run that already ended.
 rm -f "$DATA_ROOT/output/cdp_port"
 TS=$(date +%Y%m%d_%H%M%S)
+export JOBAPPLY_ROUND_ID="$TS"   # ANY-USER-001 C2/C3: the round's decision lines carry it
 LOG="$LOG_DIR/scheduled_${TS}.log"
 # BROWSER-001 (2026-12-03): ONE browser-tool report per round — brains' self-test appends
 # its verdict section here (STEP 2b), rails' guard appends `- HH:MM:SS BLOCKED
@@ -279,6 +291,7 @@ if ! acquire_lock "$LOCKDIR"; then
   echo "[lock] another apply run is live (pid $HELD_PID) — skipping this run"
   notify "apply run skipped: another run is live (pid $HELD_PID)"
   JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply 0 "skipped: lock held" || true
+  round_summary_step 0 "$TS" --log "$LOG" --code lock_held
   exit 0
 fi
 # MONITOR-001 (2026-12-16): one `round_finished` event to the owner's PostHog when the round
@@ -290,7 +303,7 @@ round_telemetry() {
   [[ -f "$DIR/telemetry.py" ]] || return 0
   python3 "$DIR/telemetry.py" round --log "$LOG" --ts "$TS" --rc "$rc" </dev/null >>"$LOG" 2>&1 || true
 }
-trap 'RC_EXIT=$?; round_telemetry "$RC_EXIT"; rm -rf "$LOCKDIR"' EXIT
+trap 'RC_EXIT=$?; round_summary_step "$RC_EXIT" "$TS" --log "$LOG" >>"$LOG" 2>&1; round_telemetry "$RC_EXIT"; rm -rf "$LOCKDIR"' EXIT
 
 # STREAM-001: one readable live feed per round — wrapper lines, every worker step of
 # every query/attempt (both trace dialects), the agent's run-log markers, a "still
@@ -306,7 +319,7 @@ python3 "$DIR/live_feed.py" --out "$LIVE_LOG" --link "$LOG_DIR/live.log" \
   --parent-pid $$ </dev/null >/dev/null 2>&1 &
 LIVE_PID=$!
 # (Re)set the EXIT trap only now that LIVE_PID exists; lock removal exactly as before.
-trap 'RC_EXIT=$?; round_telemetry "$RC_EXIT"; kill "$LIVE_PID" 2>/dev/null; rm -rf "$LOCKDIR"' EXIT
+trap 'RC_EXIT=$?; round_summary_step "$RC_EXIT" "$TS" --log "$LOG" >>"$LOG" 2>&1; round_telemetry "$RC_EXIT"; kill "$LIVE_PID" 2>/dev/null; rm -rf "$LOCKDIR"' EXIT
 echo "[feed] live feed: $(basename "$LIVE_LOG") — follow with: tail -f $LOG_DIR/live.log"
 
 JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply start || true
@@ -704,6 +717,9 @@ if [[ "$STATE" == LOGGED_IN* ]]; then
   export JOBAPPLY_ROUND_LIMIT="${ROUND_BUDGET:-0}" JOBAPPLY_ROUND_START="$(date -u '+%Y-%m-%d %H:%M:%S')"
   ROUND_DONE=0
   QUERY_IDX=0
+  # ANY-USER-001: Prepare mode's Submit block writes one line per stopped attempt.
+  SUBMIT_BLOCKED_LOG="$LOG_DIR/submit_blocked.log"
+  SUBMIT_BLOCKED0=$(cat "$SUBMIT_BLOCKED_LOG" 2>/dev/null | wc -l | tr -d ' ')
   for Q in $QUERY_NUMS; do
     QUERY_IDX=$(( QUERY_IDX + 1 ))
     # Red-flag stop: a CAPTCHA/verify/unusual-activity halt written by ANY invocation
@@ -920,6 +936,10 @@ if [[ "$STATE" == LOGGED_IN* ]]; then
   # exports (applications.csv + application_events.csv — repo root, or $JOBAPPLY_DATA when set).
   ./db_report.sh >/dev/null 2>&1 || true
   ./db_to_csv.sh --no-open >/dev/null 2>&1 || true
+  if [[ -s "$SUBMIT_BLOCKED_LOG" ]]; then
+    SUBMIT_BLOCKED=$(( $(wc -l < "$SUBMIT_BLOCKED_LOG" | tr -d ' ') - ${SUBMIT_BLOCKED0:-0} ))
+    (( SUBMIT_BLOCKED > 0 )) && echo "[3] Prepare mode stopped $SUBMIT_BLOCKED attempt(s) to press Submit — nothing was sent (submit_blocked.log)"
+  fi
   echo "[3] round complete — shared run log: $(basename "$SHARED_RUN_LOG")"
 
   # STEP 3b — orphan-apply check + stray-tab cleanup (Proposal-1, added 2026-08-01).
@@ -975,6 +995,15 @@ for t in pages:
 else
   echo "[3] SKIPPED routine — browser not logged in ($STATE)"
   SUMMARY="skipped: browser not logged in ($STATE)"
+  # ANY-USER-001 C5: a signed-out LinkedIn is not a healthy night — rc 72, health not OK.
+  if [[ "$STATE" == LOGGED_OUT* ]]; then
+    RC=72
+    SUMMARY="signed out of LinkedIn — sign in under Connections, then press Run now"
+  else
+    # The browser itself did not answer: nothing ran, so this night is not healthy either.
+    RC=67
+    SUMMARY="the browser could not be reached — nothing ran"
+  fi
   # PORT-001 B1: no worker ran this round, but a previous hard-crashed round may still have
   # left a pending row — settle by age/application_events (no run-log signal here: this
   # round never launched a worker). STEP 4's mail agent then never sees an unsettled row.
@@ -1047,8 +1076,12 @@ if (( TL_HIT )); then
   BROWSER_STOP_NOTE="$TIME_LIMIT_NOTE"   # the first-priority "stop verdict" slot of the health line below
 fi
 JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply "$RC" "${BROWSER_STOP_NOTE:-${PROVIDER_STOP_NOTE:-${RECONCILE_NOTE:-$ONELINE}}}" || true
-if [[ "$RC" -ne 0 ]]; then
+if [[ "$RC" -eq 72 ]]; then
+  notify "JobApply could not start: sign in to LinkedIn"
+elif [[ "$RC" -ne 0 ]]; then
   notify "apply run finished with rc=$RC"
 fi
+# ANY-USER-001: a signed-out or browserless round also ends the process with its code (the time limit wins: RC=71).
+if (( RC == 72 || RC == 67 )); then exit "$RC"; fi
 # CAP-001 (b): the one stop code the process itself returns (the lock is released by the EXIT trap).
 if (( TL_HIT )); then exit 71; fi

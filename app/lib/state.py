@@ -57,6 +57,15 @@ DEFAULT_STATE = {
     # only when a Claude probe (a real call) succeeded, cleared with the connection on
     # Disconnect. A key connection's verdict lives inside its key_test_results record.
     "claude_tools": None,
+    # ANY-USER-001 /setup: the AI's suggestions from the CV (shown, never saved by
+    # themselves), which CV was read, why a read failed, the unconfirmed answer
+    # draft, and whether the test run finished.
+    "setup_suggestion": None,
+    "setup_suggest_for": "",
+    "setup_suggest_error": "",
+    "setup_suggest_open": False,
+    "setup_answer_draft": "",
+    "setup_test_done": False,
 }
 
 
@@ -75,9 +84,13 @@ def load_state():
 
 def save_state(state):
     os.makedirs(os.path.dirname(paths.APP_STATE_FILE), exist_ok=True)
-    with open(paths.APP_STATE_FILE, "w", encoding="utf-8") as fh:
+    # Written beside the file and swapped in: a reader on another thread must never see a
+    # half-written file (load_state would answer with the empty defaults).
+    tmp = "{}.{}.tmp".format(paths.APP_STATE_FILE, threading.get_ident())
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(state, fh, indent=2, sort_keys=True)
         fh.write("\n")
+    os.replace(tmp, paths.APP_STATE_FILE)
 
 
 # SYSCHECK-001: app_state.json is now written from a BACKGROUND THREAD too (the

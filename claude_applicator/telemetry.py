@@ -4,9 +4,11 @@
 After every round the wrapper (run_scheduled.sh, from its EXIT trap) calls
     python3 telemetry.py round --log <scheduled_TS.log> --ts <TS> [--rc <trap rc>]
 and this sends ONE event `round_finished` to the owner's PostHog project: who (user name +
-a random install id), which versions, when, the result code and its plain stop reason, the
-counts of this round (applied / prepared), the round's AI cost, the mode, the AI worker and
-model, and whether it was the 05:00 schedule or "Run a test now".
+a random install id), which versions, when, the result code, its status and stop code (a
+closed list — never a health note or other AI text), the counts of this round (applied /
+prepared / seen / skipped per code / searches), the round's AI cost, the mode, the AI worker
+and model, and whether it was the schedule, "Run now" or a test. check_health.sh sends
+`round_missed` once per missed night. docs/cm/telemetry/WHAT_IS_SENT.md lists it all.
 
 Rules (MONITOR-001):
   - the person is "<app user>@<install id>"; its PostHog profile also carries the profile's
@@ -34,6 +36,8 @@ import subprocess
 import sys
 import urllib.request
 import uuid
+
+import round_summary
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "telemetry.json")
@@ -262,14 +266,20 @@ def _seconds(a, b):
 
 def build_round_event(args):
     h = health_apply()
-    rc, note = h.get("last_rc"), h.get("note")
+    rc, note, crashed = h.get("last_rc"), h.get("note"), False
     start, end = h.get("last_start"), h.get("last_end")
     if not end or (start and end < start):
         # `health_update.py apply start` keeps the PREVIOUS round's rc and note; no end line
         # after this start = the round ended without writing its verdict (killed, or an
         # exit path with no health line) — the wrapper's own exit code is the best answer.
-        rc, note = args.rc, "ended without a result line (exit code {})".format(args.rc)
+        rc, note, crashed = args.rc, "", True
         end = datetime.datetime.now().isoformat(timespec="seconds")
+    # The ledger line round_summary.py wrote just before this; absent = derive the code here.
+    rec = round_summary.ledger_entry(data_root(), args.ts) or {}
+    code = rec.get("code")
+    if code not in round_summary.CODES:
+        code = round_summary.code_for(rc, note, crashed=crashed)
+    skipped = rec.get("skipped") or {}
     props = {
         "user": user_name(),
         "install_id": install_id(),
@@ -281,7 +291,12 @@ def build_round_event(args):
         "model": knob("WORKER_MODEL") or None,
         "rc": rc,
         "ok": rc == 0,
-        "stop_reason": (note or "")[:500] or None,
+        "stop_reason": code,
+        "status": rec.get("status"),
+        "skipped": {k: int(v) for k, v in skipped.items() if k in round_summary.SKIP_CODES},
+        "seen": rec.get("seen"),
+        "queries_done": rec.get("queries_done"),
+        "queries_planned": rec.get("queries_planned"),
         "started_at": start,
         "ended_at": end,
         "duration_s": _seconds(start, end),
@@ -292,6 +307,23 @@ def build_round_event(args):
     props.update(versions())
     return {
         "event": "round_finished",
+        "distinct_id": distinct_id(),
+        "properties": props,
+        "timestamp": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
+
+def build_missed_event(args):
+    props = {
+        "user": user_name(),
+        "install_id": install_id(),
+        "expected_at": args.expected_at,
+        "why": args.why,
+        "$set": person_props(),
+    }
+    props.update(versions())
+    return {
+        "event": "round_missed",
         "distinct_id": distinct_id(),
         "properties": props,
         "timestamp": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -333,6 +365,10 @@ def send(events):
         return "not sent ({})".format(type(exc).__name__)
 
 
+def _iso(text):
+    return datetime.datetime.fromisoformat(text).isoformat()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -340,13 +376,17 @@ def main(argv=None):
     r.add_argument("--log", default=None)
     r.add_argument("--ts", default=None)
     r.add_argument("--rc", type=int, default=None)
+    m = sub.add_parser("missed")
+    m.add_argument("--expected-at", required=True, type=_iso)
+    m.add_argument("--why", default="unknown", choices=("mac_off", "not_signed_in", "unknown"))
     args = p.parse_args(argv)
     try:
         if not enabled():
             print("[telemetry] off (TELEMETRY: off) — nothing sent")
             return 0
-        ev = scrub(build_round_event(args), stored_key_values())
-        print("[telemetry] round_finished {}".format(send([ev])))
+        build = build_missed_event if args.cmd == "missed" else build_round_event
+        ev = scrub(build(args), stored_key_values())
+        print("[telemetry] {} {}".format(ev["event"], send([ev])))
     except Exception as exc:  # never let telemetry fail a round
         print("[telemetry] skipped ({})".format(type(exc).__name__))
     return 0

@@ -2,12 +2,8 @@
 {% import "_page_tabs.html" as page_tabs %}
 {% block title %}Don't apply to — Job Apply{% endblock %}
 {% block content %}
-<h1>Application Dashboard</h1>
-{{ page_tabs.row([
-  {"key": "applications", "label": "Applications", "href": url_for('dashboard_page')},
-  {"key": "dont_apply", "label": "Don't apply to", "href": url_for('dont_apply_page')},
-  {"key": "feedback", "label": "Feedback", "href": url_for('feedback_page')},
-], subtab) }}
+<h1>Jobs</h1>
+{{ page_tabs.jobs(subtab) }}
 
 {% if render_result %}
   {# ERRORS-001: the shared render-step banner — the plain sentence; the render

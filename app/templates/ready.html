@@ -1,0 +1,82 @@
+{% extends "layout.html" %}
+{% import "_page_tabs.html" as page_tabs %}
+{% import "_jobs_bits.html" as bits %}
+{% block title %}Ready for you — Job Apply{% endblock %}
+{% block content %}
+<h1>Jobs</h1>
+{{ page_tabs.jobs(subtab) }}
+
+{{ bits.result(single_banner) }}
+{% if error %}<div class="banner bad" role="alert">{{ error }}</div>{% endif %}
+{% if notice %}
+  <div class="banner ok undo-banner" role="status">
+    <span class="banner-line">{{ notice }}</span>
+    {% if undo %}
+      <form method="post" action="{{ url_for('ready_restore') }}">
+        <input type="hidden" name="job_id" value="{{ undo }}">
+        <button type="submit" class="btn small ghost">Undo</button>
+      </form>
+    {% endif %}
+  </div>
+{% endif %}
+
+{% if job_status.running and job_status.name in ['single_apply', 'approved_submit'] %}
+  <div class="card">
+    {% set panel_names = ['single_apply', 'approved_submit'] %}
+    {% set panel_back = 'ready' %}
+    {% include "_job_panel.html" %}
+  </div>
+{% endif %}
+
+{% if not jobs %}
+  <div class="card">
+    <p class="empty-title">Nothing is waiting for you.</p>
+    <p class="note">When an application is filled in but not sent, it shows here. You check it, then send it.</p>
+  </div>
+{% else %}
+  <p class="note">“Submit for me” fills in the form again and sends it. If the site asks something new, it stops and nothing is sent.</p>
+  {% for job in jobs %}
+    <article class="card job-entry">
+      <h2>{{ job.title or 'Job without a title' }}</h2>
+      <p class="job-facts">{{ [job.company, job.location]|select|join(' · ') }}</p>
+      {% if job.when %}<p class="note">Prepared {{ job.when }}</p>{% endif %}
+      {% if job.why %}<p><strong>Why it fits:</strong> {{ job.why }}</p>{% endif %}
+      {% if job.cv %}<p class="note">CV used: {{ job.cv }}</p>{% endif %}
+      {% if job.link %}<p><a href="{{ job.link }}" target="_blank" rel="noopener noreferrer">Open the job</a></p>{% endif %}
+      <details class="job-more">
+        <summary>Answers given</summary>
+        {% if job.answers %}
+          <dl class="answers">
+            {% for question, answer in job.answers %}<dt>{{ question }}</dt><dd>{{ answer }}</dd>{% endfor %}
+          </dl>
+        {% else %}
+          <p class="note">The form asked no extra questions.</p>
+        {% endif %}
+      </details>
+      {% if job.job_description %}
+        <details class="job-more">
+          <summary>Job description</summary>
+          <p class="job-description">{{ job.job_description }}</p>
+        </details>
+      {% endif %}
+      <div class="actions-row">
+        <form method="post" action="{{ url_for('ready_submit') }}">
+          <input type="hidden" name="job_id" value="{{ job.job_id }}">
+          <button type="button" class="btn" aria-haspopup="dialog" {{ 'disabled' if blocked }}
+                  onclick="document.getElementById('confirm-{{ loop.index }}').showModal()">Submit for me</button>
+          {{ bits.confirm('confirm-%d' % loop.index, 'Send this application?', 'A real application will be sent to %s. It takes some minutes. One application at a time.' % (job.company or 'this company'), 'Send application', blocked) }}
+        </form>
+        <form method="post" action="{{ url_for('ready_sent') }}">
+          <input type="hidden" name="job_id" value="{{ job.job_id }}">
+          <button type="submit" class="btn secondary">I sent it myself</button>
+        </form>
+        <form method="post" action="{{ url_for('ready_discard') }}">
+          <input type="hidden" name="job_id" value="{{ job.job_id }}">
+          <button type="submit" class="btn ghost">Discard</button>
+        </form>
+      </div>
+      {% if blocked %}<p class="note">{{ blocked }}</p>{% endif %}
+    </article>
+  {% endfor %}
+{% endif %}
+{% endblock %}

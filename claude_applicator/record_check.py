@@ -105,7 +105,7 @@ PREPARED_NOTES = "prepared, submit-ready (awaiting human submit)"
 CLEAN_NOTES = "clean submission"
 
 ENV_STRIP = ("JOBAPPLY_DATA", "JOBAPPLY_POSTING_LANGUAGES", "JOBAPPLY_WORKER",
-             "JOBAPPLY_WORKER_MODEL", "JOBAPPLY_ROLE", "PYTHONPATH")
+             "JOBAPPLY_WORKER_MODEL", "JOBAPPLY_ROLE", "JOBAPPLY_APPROVED_JOB", "PYTHONPATH")
 
 # Any English text passes, but job_language returns verdict 'unclear' (which
 # db_rules DENIES — fail-closed) for texts it cannot judge decisively; ~100 words

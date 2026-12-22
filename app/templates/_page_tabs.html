@@ -22,3 +22,13 @@
   {%- endfor %}
 </nav>
 {% endmacro %}
+{# The Jobs group (sidebar: Jobs) — ONE list of tabs, five pages. #}
+{% macro jobs(current) %}
+{{ row([
+  {"key": "applications", "label": "Applications", "href": "/dashboard"},
+  {"key": "ready", "label": "Ready for you", "href": "/dashboard/ready"},
+  {"key": "almost", "label": "Almost matched", "href": "/dashboard/almost"},
+  {"key": "dont_apply", "label": "Don't apply to", "href": "/dashboard/dont-apply"},
+  {"key": "feedback", "label": "Feedback", "href": "/feedback"},
+], current) }}
+{% endmacro %}

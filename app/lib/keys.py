@@ -70,6 +70,14 @@ PROVIDERS = {
     },
 }
 
+# Where a user gets a key, and what to do there (the Intelligence card, ANY-USER-001).
+KEY_HELP = {
+    "zai": ("https://z.ai/manage-apikey/apikey-list", "sign up, choose a Coding Plan, create a key and paste it here"),
+    "openrouter": ("https://openrouter.ai/settings/keys", "sign up, add a little credit, create a key and paste it here"),
+    "codex": ("https://platform.openai.com/api-keys", "sign up, add a little credit, create a key and paste it here"),
+    "anthropic": ("https://console.anthropic.com/settings/keys", "sign up, add a little credit, create a key and paste it here"),
+}
+
 # MULTI-001: under a per-user data root the key store lives at $DATA_ROOT/app/keys.json
 # (default unchanged: app/keys.json next to the server). _save() makedirs the parent.
 _KEYS_DIR = os.path.join(paths.DATA_ROOT, "app") if paths.DATA_ROOT else paths.APP_DIR

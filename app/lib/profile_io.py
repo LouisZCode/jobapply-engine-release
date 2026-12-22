@@ -65,6 +65,9 @@ POSTING_LANGUAGE_CHOICES = [
     ("es", "Spanish"),
 ]
 
+# ANY-USER-001 C1: job_search.experience_levels, in the order they are saved.
+EXPERIENCE_LEVELS = ("entry", "mid", "senior", "lead")
+
 TRI_STATE_TRUE = "yes"
 TRI_STATE_FALSE = "no"
 TRI_STATE_NULL = ""
@@ -300,6 +303,10 @@ def form_from_profile(profile):
     # (server passes the precomputed extras — see server.profile_context).
     f["posting_languages"] = [str(c) for c in (job_search.get("posting_languages") or [])]
 
+    # ANY-USER-001 C1: the role brief (the user's own words) and the wanted levels.
+    f["role_brief"] = str(job_search.get("role_brief") or "")
+    f["experience_levels"] = experience_levels(job_search.get("experience_levels"))
+
     return f
 
 
@@ -493,6 +500,59 @@ def posting_languages_from_form(form):
     return sorted(codes, key=lambda code: order.get(code, len(order)))
 
 
+def experience_levels(values):
+    """The known levels in `values` (a list, or anything else = none), in fixed order."""
+    if not isinstance(values, (list, tuple)):
+        return []
+    wanted = {str(v).strip().lower() for v in values}
+    return [level for level in EXPERIENCE_LEVELS if level in wanted]
+
+
+class FlatForm:
+    """A form_from_profile()-shaped dict dressed up as the posted About-you form, so
+    a page that edits only a few fields (ANY-USER-001: /setup) saves through the
+    same validate()/build_profile() path without dropping the rest. Every section
+    marker is set: the lists carry the saved values unless the caller changed them."""
+
+    _ROWS = (
+        ("languages", (("lang_language", "language"), ("lang_level", "level"))),
+        ("education", (("edu_degree", "degree"), ("edu_school", "school"), ("edu_years", "years"))),
+        ("portfolio_projects", (("proj_name", "name"), ("proj_desc", "desc"))),
+        ("skill_years", (("skillyears_key", "key"), ("skillyears_val", "val"))),
+        ("search_queries", (("sq_query", "query"), ("sq_location", "location"),
+                            ("sq_filters", "filters"), ("sq_resume", "resume"),
+                            ("sq_extra", "extra_json"))),
+    )
+
+    def __init__(self, form):
+        text = lambda v: "" if v is None else str(v)
+        rows = dict(self._ROWS)
+        self._data = {
+            "exclude_words_section": "1",
+            "posting_languages_section": "1",
+            "role_brief_section": "1",
+        }
+        for key, value in form.items():
+            if key in rows:
+                for field, name in rows[key]:
+                    self._data[field] = [text(row.get(name)) for row in value or []]
+            elif key == "certifications":
+                self._data["cert_text"] = [text(v) for v in value or []]
+            elif isinstance(value, (list, tuple)):
+                self._data[key] = [text(v) for v in value]
+            elif isinstance(value, bool):
+                self._data[key] = "on" if value else ""
+            else:
+                self._data[key] = text(value)
+
+    def get(self, name, default=""):
+        return self._data.get(name, default)
+
+    def getlist(self, name):
+        value = self._data.get(name, [])
+        return list(value) if isinstance(value, list) else [value]
+
+
 def apply_dont_apply(profile, form):
     """Applies the two "Don't apply to" lists from the form onto the profile dict — in
     place AND returned. DONTAPPLY-001 rules: a saved blocklist entry with the same
@@ -646,6 +706,14 @@ def build_profile(form, existing=None, cv_pool=None):
     if form.get("posting_languages_section") == "1":
         posting_languages = posting_languages_from_form(form)
 
+    # ANY-USER-001 C1: same marker rule — only a form carrying the "What jobs do
+    # you want?" section may change the brief and the levels.
+    role_brief = existing_job_search.get("role_brief")
+    levels = existing_job_search.get("experience_levels")
+    if form.get("role_brief_section") == "1":
+        role_brief = g("role_brief").replace("\r\n", "\n")
+        levels = experience_levels(form.getlist("experience_levels"))
+
     profile = {
         "identity": {
             "full_name": g("full_name"),
@@ -717,7 +785,7 @@ def build_profile(form, existing=None, cv_pool=None):
         "technical_stack": csv_to_list(g("technical_stack")),
         "resume_file": resume_file,
         "screening": {
-            "total_years_experience": to_number(g("screening_total_years_experience"), 0),
+            "total_years_experience": to_number(g("screening_total_years_experience"), None),
             "default_unlisted_skill_years": to_number(g("screening_default_unlisted_skill_years"), 0),
             "skill_years": skill_years,
             "notice_period": g("screening_notice_period"),
@@ -755,4 +823,9 @@ def build_profile(form, existing=None, cv_pool=None):
     # the engine's "unset or empty = no filter" reads the same either way.
     if not profile["job_search"]["posting_languages"]:
         del profile["job_search"]["posting_languages"]
+    # Written only when there is something to say: an old profile stays as it was.
+    if role_brief:
+        profile["job_search"]["role_brief"] = role_brief
+    if levels:
+        profile["job_search"]["experience_levels"] = levels
     return profile

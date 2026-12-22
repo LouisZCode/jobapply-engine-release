@@ -1,6 +1,6 @@
 {
   "version": "0.1.2",
-  "notes": "Check for updates from the sidebar and see shorter update prompts.",
-  "engine": "94ae0e526717dbc448e51ec3e0bd2ec5bd7997ce",
-  "date": "2026-12-18T12:25:14Z"
+  "notes": "Easier setup, new Ready for you page, and a fix for searches that did not run after setting up in the app.",
+  "engine": "438dbf8846ec0dc96340aa7ee514f09b5722b591",
+  "date": "2026-12-22T21:44:02Z"
 }

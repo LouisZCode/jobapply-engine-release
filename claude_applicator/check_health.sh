@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# RB-1 health check — launchd (<label_prefix>.jobhealth, 09:00 daily) reads
+# RB-1 health check — launchd (<label_prefix>.jobhealth, 09:00 daily and at login) reads
 # output/health_status.json (written by health_update.py from run_scheduled.sh /
 # run_mail_sweep.sh) and alerts via a macOS notification when either scheduled
 # job looks unhealthy:
-#   (a) the apply run's last_ok_end isn't today (05:01 run failed or the Mac
-#       never woke to fire it — this script runs at 09:00, well after it should
-#       have finished)
+#   (a) the scheduled round did not run — decided ONLY by `round_summary.py missed`, which
+#       knows the installed schedule time (so a login at 05:10 or a 20:00 schedule never
+#       alarms); one notification and one `round_missed` event per missed night, the last
+#       alerted time kept in output/health_alerts.json
 #   (b) the sweep's last_ok_end is more than 26h old
-#   (c) either job's last_rc is nonzero
+#   (c) either job's last_rc is nonzero, or the newest round ended unexpectedly
+# The same (b)/(c) alert is notified once a day, however often the Mac is signed in to.
 # MAILRUN-001: (b) and the sweep half of (c) only apply while `MAIL_STEPS: on` is set in
 # run_config.txt (default off — the round runs no mail steps, so a missing or old sweep
 # entry is not a problem). Read the same way run_scheduled.sh reads it.
@@ -52,12 +54,28 @@ notify() {
 MAIL_STEPS_RAW=$(sed -n 's/^MAIL_STEPS:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$DATA_ROOT/run_config.txt" 2>/dev/null | head -1 | tr 'A-Z' 'a-z')
 if [[ "$MAIL_STEPS_RAW" == "on" ]]; then MAIL_STEPS=on; else MAIL_STEPS=off; fi
 
-RESULT=$(python3 - "$STATUS" "$MAIL_STEPS" <<'PYEOF'
+MISSED="" LAST=""
+if [[ -f "$DIR/round_summary.py" ]]; then
+  MISSED="$(python3 "$DIR/round_summary.py" missed --data "$DATA_ROOT" 2>/dev/null)"
+  LAST="$(python3 "$DIR/round_summary.py" last --data "$DATA_ROOT" 2>/dev/null)"
+fi
+
+OUT=$(python3 - "$STATUS" "$MAIL_STEPS" "$MISSED" "$LAST" "$DATA_ROOT/output/health_alerts.json" <<'PYEOF'
 import datetime
 import json
 import sys
 
+def parsed(text):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 path = sys.argv[1]
+missed, last = parsed(sys.argv[3]), parsed(sys.argv[4])
+seen_path = sys.argv[5]
 mail_on = sys.argv[2] == "on"
 try:
     with open(path) as f:
@@ -72,10 +90,10 @@ alerts = []
 apply = state.get("apply", {})
 sweep = state.get("sweep", {})
 
-apply_ok = (apply.get("last_ok_end") or "")[:10]
-if apply_ok != today:
-    alerts.append("apply run did not complete OK today (last_ok_end={})".format(
-        apply.get("last_ok_end") or "never"))
+if missed.get("missed"):
+    alerts.append("the scheduled round did not run (expected {})".format(missed["expected_at"]))
+elif last.get("code") == "crashed":
+    alerts.append("the last round ended unexpectedly (started {})".format(last.get("started_at")))
 
 sweep_ok_raw = sweep.get("last_ok_end")
 sweep_stale = mail_on
@@ -99,13 +117,47 @@ if alerts:
     print("ALERT: " + " | ".join(alerts))
 else:
     print("OK: apply and sweep healthy" if mail_on else "OK: apply healthy (mail steps are off)")
+
+# Line 2: the notification to show (empty = none). Line 3: a newly missed night for telemetry.
+try:
+    with open(seen_path) as f:
+        seen = parsed(f.read())
+except OSError:
+    seen = {}
+note, event = "", ""
+others = [a for a in alerts if not a.startswith("the scheduled round did not run")]
+if missed.get("missed") and seen.get("missed") != missed["expected_at"]:
+    seen["missed"] = missed["expected_at"]
+    note = "Last night's round did not run. Open JobApply and press Run now."
+    event = "{} {}".format(missed["expected_at"], missed.get("why_code") or "unknown")
+elif others:
+    text = " | ".join(others)
+    if apply.get("last_rc") == 72:
+        text = "JobApply could not start: sign in to LinkedIn"
+    if seen.get("other") != today + " " + text:
+        seen["other"] = today + " " + text
+        note = text
+if note:
+    try:
+        with open(seen_path, "w") as f:
+            json.dump(seen, f)
+    except OSError:
+        pass
+print(note)
+print(event)
 PYEOF
 )
 
+RESULT="" NOTE="" MISSED_AT="" MISSED_WHY=""
+{ read -r RESULT; read -r NOTE; read -r MISSED_AT MISSED_WHY; } <<< "$OUT"
+
 echo "$(date '+%Y-%m-%d %H:%M:%S') $RESULT" >> "$LOG"
 
-if [[ "$RESULT" == ALERT:* ]]; then
-  notify "${RESULT#ALERT: }"
+if [[ -n "$NOTE" ]]; then
+  notify "$NOTE"
+fi
+if [[ -n "$MISSED_AT" && -f "$DIR/telemetry.py" ]]; then
+  python3 "$DIR/telemetry.py" missed --expected-at "$MISSED_AT" --why "$MISSED_WHY" </dev/null >>"$LOG" 2>&1 || true
 fi
 
 exit 0

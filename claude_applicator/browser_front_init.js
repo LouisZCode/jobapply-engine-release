@@ -20,4 +20,14 @@
 // the AI would use is still hidden after this script ran.
 exports.default = async ({ page }) => {
   if (page === page.context().pages()[0]) await page.bringToFront();
+  // ANY-USER-001: this file means "not Prepare". A tab still open from a Prepare run carries
+  // that run's Submit block (browser_prepare_init.js) in its document: switch it off.
+  for (const frame of page.frames()) {
+    frame.evaluate(() => {
+      if (!window.__jobapplyPrepare) return;
+      window.__jobapplyPrepare = false;
+      const note = document.getElementById('jobapply-prepare-note');
+      if (note) note.remove();   // "nothing was sent" would be untrue from here on
+    }).catch(() => {});
+  }
 };

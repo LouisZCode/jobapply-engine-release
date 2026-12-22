@@ -5,12 +5,7 @@
 {# ERRORS-001: every error banner on this page shows ONE plain sentence (the friendly
    message) and puts the raw text ONLY inside a collapsed Details block — escaped by
    Jinja, scrubbed + capped by lib/friendly.py before it ever reaches the page. #}
-{% macro result_banner(kind, message, details, cls="") %}
-<div class="banner {{ kind }}{{ (' ' ~ cls) if cls else '' }}">
-  <span class="banner-line">{{ message }}</span>
-  {% if details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ details }}</pre></details>{% endif %}
-</div>
-{% endmacro %}
+{% from "_result_banner.html" import result_banner %}
 
 {% block content %}
 <h1>Connections</h1>
@@ -99,213 +94,9 @@
   {% endif %}
 </div>
 
-{# Connecting verifies and selects the recommended model. Browsing is GET-only. #}
-<div class="card" id="intelligence">
-  <div class="card-head">
-    <h2>Intelligence</h2>
-    <span class="conn-side" id="intel-side" data-running="{{ '1' if test_running else '' }}">
-      {% if test_running %}
-      <span class="spinner" aria-hidden="true"></span>
-      <span class="conn-side-text" aria-live="polite">Testing {{ intel_label }}…</span>
-      {% endif %}
-    </span>
-  </div>
-
-  {% if action_result and action_name in ('key_save', 'key_remove', 'application_brain') and action_result.message %}
-    {{ result_banner('ok' if action_result.ok else 'bad', action_result.message, action_result.details if not action_result.ok else None) }}
-  {% endif %}
-  {% if action_result and action_name == 'claude_terminal' %}
-    {{ result_banner('ok' if action_result.ok else 'bad',
-                     'Terminal opened — sign in to Claude there; JobApply tests the connection by itself.' if action_result.ok else 'Could not open Terminal.',
-                     None) }}
-  {% endif %}
-
-  <p class="note">JobApply uses one AI at a time. Selecting another keeps your saved connections.</p>
-  <div class="prov-list">
-    {% for p in ai_providers %}
-    <article class="prov-option{{ ' selected' if p.in_use }}{{ ' viewing' if intel_viewing and p.id == intel_selected }}" data-provider="{{ p.id }}">
-      <div class="prov-head">
-        {% if p.logo %}<img class="{{ p.logo_class }}" src="{{ url_for('static', path='logos/' ~ p.logo) }}?v={{ static_version }}" alt="" width="18" height="18">{% endif %}
-        <a class="prov-details" href="{{ url_for('connections') }}?provider={{ p.id }}#intelligence" aria-label="Manage {{ p.label }}"><span class="prov-name">{{ p.label }}</span></a>
-        {% if p.in_use %}
-        <span class="prov-selected" aria-current="true">Selected</span>
-        {% elif p.connected %}
-        <form method="post" action="{{ url_for('connections_application_brain') }}" data-test-provider="{{ p.label }}">
-          <input type="hidden" name="brain" value="{{ p.id }}">
-          <button type="submit" class="btn small ghost prov-select" aria-label="Select {{ p.label }}">Select</button>
-        </form>
-        {% else %}
-        <a class="btn small ghost prov-select" href="{{ url_for('connections') }}?provider={{ p.id }}#intelligence" aria-label="Connect {{ p.label }}">Connect</a>
-        {% endif %}
-      </div>
-      <div class="prov-actions">
-        {% if p.connected %}
-        <span><span class="prov-status-main">Connected</span> {{ p.how }}</span>
-        <form method="post" action="{{ url_for('connections_disconnect') }}">
-          <input type="hidden" name="brain" value="{{ p.id }}">
-          <input type="hidden" name="method" value="{{ 'login' if p.id == 'claude' and p.method == 'login' else 'api_key' }}">
-          <button type="submit" class="prov-link" aria-label="Disconnect {{ p.label }}">Disconnect</button>
-        </form>
-        {% else %}
-        <span class="prov-status-none">Not connected</span>
-        {% endif %}
-      </div>
-      {% if p.credit_alert %}
-      <form class="prov-credit" method="post" action="{{ url_for('connections_dismiss_credit') }}">
-        <input type="hidden" name="brain" value="{{ p.id }}">
-        <input type="hidden" name="event" value="{{ p.credit_alert }}">
-        <strong role="status">Out of credits</strong>
-        <button type="submit" class="prov-link" aria-label="Dismiss {{ p.label }} credit warning">Dismiss</button>
-      </form>
-      {% endif %}
-    </article>
-    {% endfor %}
-  </div>
-  {% if ai_providers | selectattr('connected') | list %}
-  <p class="note">Disconnect removes that provider’s saved key from JobApply. Account logins stay signed in outside the app.</p>
-  {% endif %}
-
-  {# The spinner shown while a connect/model/switch test runs (the page's JS reveals
-     it on submit — the POST answers when the test ends; one at a time, the server
-     serializes the probes). #}
-  <p class="conn-testing" id="conn-testing" hidden>
-    <span class="spinner" aria-hidden="true"></span>
-    <span id="conn-testing-text" aria-live="polite">Testing…</span>
-  </p>
-
-  <hr class="section-divider">
-
-  <h3 class="conn-viewing-head">{{ intel.label if intel.connected else 'Connect ' ~ intel.label }}</h3>
-  {% if intel.connected and not edit_mode %}
-  <form method="post" action="{{ url_for('connections_application_brain') }}" id="ai-form"
-        autocomplete="off" data-test-provider="{{ intel.label }}">
-    <input type="hidden" name="brain" value="{{ intel.id }}">
-    <input type="hidden" name="model_provider" value="{{ intel.id }}">
-    <div class="field conn-model">
-      <label for="ai-model">Model</label>
-      {% if intel.choices %}
-      <select id="ai-model" name="model">
-        {% for m in intel.choices %}
-        <option value="{{ m.value }}" {{ 'selected' if m.value == intel.model_value }}>{{ m.label }}{% if m.recommended %} (recommended){% endif %}</option>
-        {% endfor %}
-      </select>
-      {% else %}
-      <input type="text" id="ai-model" name="model" value="{{ intel.model_value }}"
-             placeholder="openrouter/z-ai/glm-5.3-flash" autocomplete="off" spellcheck="false">
-      {% endif %}
-    </div>
-    <div class="actions-row">
-      <button type="submit" class="btn small secondary">{{ 'Save model' if intel.in_use else 'Select with this model' }}</button>
-      <span class="note">Saving tests the model. If the test fails, your selection stays the same.</span>
-    </div>
-  </form>
-  <div class="actions-row conn-connected-row">
-    <span class="conn-connected-line">{{ 'Connected with API key' if intel.how == 'with API key' else 'Connected with your Claude account' }}</span>
-    <a class="btn small ghost" href="{{ url_for('connections') }}?provider={{ intel.id }}&amp;edit=1#intelligence">Edit</a>
-  </div>
-  {% else %}
-  {% set key_pid = intel.key_provider %}
-  {% if edit_mode %}
-  <p class="note conn-edit-note">Change the key{% if intel.id == 'claude' %}, or switch how Claude connects{% endif %} — every change is tested before it saves.</p>
-  {% endif %}
-
-  {% if intel.id == 'claude' and not claude_cli %}
-    <div class="banner warn">
-      <strong>The Claude CLI isn't installed yet.</strong> Install it, then log in:
-      <pre class="log">curl -fsSL https://claude.ai/install.sh | bash</pre>
-    </div>
-  {% endif %}
-
-  {% if intel.id == 'claude' and claude_cli and not intel.connected %}
-  <div class="actions-row conn-connect-options">
-    <form method="post" action="{{ url_for('connections_claude_terminal') }}" class="conn-connect-option">
-      <button type="submit" class="btn secondary">Log in with your account</button>
-    </form>
-    <p class="note conn-connect-note">Opens a Terminal window with your own Claude account — JobApply never sees the password. It tests the connection by itself afterwards.</p>
-  </div>
-  <p class="note conn-or">or</p>
-  {% elif intel.id == 'claude' and intel.connected and edit_mode and intel.method == 'api_key' %}
-  <div class="actions-row conn-connect-options">
-    <form method="post" action="{{ url_for('connections_claude_terminal') }}" class="conn-connect-option">
-      <button type="submit" class="btn secondary">Log in with my account instead</button>
-    </form>
-    <p class="note conn-connect-note">Switches Claude to your account login — the key stops being used.</p>
-  </div>
-  <p class="note conn-or">or</p>
-  {% endif %}
-
-  {% if edit_mode and intel.id != 'claude' or edit_mode and intel.id == 'claude' and intel.method == 'api_key' %}
-  <div class="field conn-key-field">
-    <label for="key-input">Change the API key</label>
-    <div class="actions-row">
-      <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
-        <input type="hidden" name="provider" value="{{ key_pid }}">
-        <input type="password" id="key-input" name="key" autocomplete="off" class="key-input"
-               placeholder="Your {{ intel.label }} API key" aria-label="{{ intel.label }} API key">
-        <button type="submit" class="btn small secondary">Save</button>
-      </form>
-    </div>
-    <p class="note">The new key is tested with one real call as it saves — a key that fails is not kept.</p>
-  </div>
-  {% elif not intel.connected %}
-  <div class="field conn-key-field">
-    <label for="key-input">Add an API key</label>
-    <div class="actions-row">
-      <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
-        <input type="hidden" name="provider" value="{{ key_pid }}">
-        <input type="password" id="key-input" name="key" autocomplete="off" class="key-input"
-               placeholder="Your {{ intel.label }} API key" aria-label="{{ intel.label }} API key">
-        <button type="submit" class="btn small secondary">Save</button>
-      </form>
-    </div>
-    <p class="note">Save tests the recommended model first. If it answers, this AI is selected and you can change models.</p>
-  </div>
-  {% elif intel.id == 'claude' and edit_mode %}
-  <div class="field conn-key-field">
-    <label for="key-input">Use an API key instead</label>
-    <div class="actions-row">
-      <form method="post" action="{{ url_for('connections_keys_save') }}" class="key-form">
-        <input type="hidden" name="provider" value="{{ key_pid }}">
-        <input type="password" id="key-input" name="key" autocomplete="off" class="key-input"
-               placeholder="Your Anthropic API key" aria-label="{{ intel.label }} API key">
-        <button type="submit" class="btn small secondary">Save</button>
-      </form>
-    </div>
-    <p class="note">Switches Claude to the key — tested with one real call as it saves; only the key is used from then on.</p>
-  </div>
-  {% endif %}
-
-  {% if edit_mode %}
-  <div class="actions-row conn-edit-row">
-    <a class="btn small ghost" href="{{ url_for('connections') }}?provider={{ intel.id }}#intelligence">Cancel</a>
-  </div>
-  {% endif %}
-  {% endif %}
-
-  {# SYSCHECK-001: the probe-tools verdict stored with this provider's connection —
-     written only right after its real call answered, never re-run on app open. A
-     failed verdict does not undo the connection; it shows red here and on Home. #}
-  {% if sel_tools_text %}
-    {% if sel_tools_ok %}
-    <p class="note">AI sees the tools: {{ sel_tools_text }}.</p>
-    {% else %}
-    <p class="note bad">AI can't see the tools: {{ sel_tools_text }}.</p>
-    {% endif %}
-  {% endif %}
-
-  {# The login waiter's answer — the ONE background flow. While it waits, the title
-     row shows the spinner and the page's poller follows; when it ends, the record
-     lands here (plain line; raw text only in Details). #}
-  {% if connection_test and connection_test.line %}
-    {% if connection_test.ok %}
-    {{ result_banner('ok', connection_test.line, None, cls='conn-test-result') }}
-    {% elif connection_test.status == 'not_connected' %}
-    {{ result_banner('warn', connection_test.line, connection_test.details, cls='conn-test-result') }}
-    {% else %}
-    {{ result_banner('bad', connection_test.line, connection_test.details, cls='conn-test-result') }}
-    {% endif %}
-  {% endif %}
-</div>
+{% set card_page = url_for('connections') %}
+{% set ret = '' %}
+{% include "_intelligence_card.html" %}
 
 {# 3.3 AI usage — a period switch and three compact stats, totalled by SQL from the
    user's applications.db (table ai_usage; history survives trace cleanup). #}
@@ -380,45 +171,14 @@
   {% endif %}
 </div>
 </div><!-- /card-grid conn-grid -->
+
+<div class="card" id="privacy">
+  <h2>Privacy</h2>
+  {% set back = 'connections' %}
+  {% include "_telemetry.html" %}
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>
-// Only explicit save/select actions test a provider. No requests on field changes.
-(function () {
-  var card = document.getElementById('intelligence');
-  var line = document.getElementById('conn-testing');
-  card.addEventListener('submit', function (e) {
-    var form = e.target;
-    var provider = form.dataset.testProvider;
-    if (!provider && !form.matches('.key-form, .conn-connect-option')) return;
-    document.getElementById('conn-testing-text').textContent =
-      'Testing ' + (provider || {{ intel_label | tojson }}) + '…';
-    line.hidden = false;
-    card.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
-  });
-  window.addEventListener('pageshow', function (e) {
-    if (e.persisted) window.location.reload();
-  });
-})();
-</script>
-<script>
-// The Claude login waiter's poller — the Gmail/writer-test pattern: polls
-// /connections/test/status every 3 s ONLY while the waiter runs, then reloads so
-// the server-rendered spinner, banner and statuses show.
-(function () {
-  var side = document.getElementById('intel-side');
-  if (!side || side.getAttribute('data-running') !== '1') { return; }
-  function poll() {
-    fetch('{{ url_for("connections_test_status") }}', { credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (d.running) { setTimeout(poll, 3000); }
-        else { window.location.reload(); }
-      })
-      .catch(function () { setTimeout(poll, 4000); });
-  }
-  poll();
-})();
-</script>
+{% include "_intelligence_script.html" %}
 {% endblock %}
