@@ -1247,6 +1247,10 @@ input:focus, select:focus, textarea:focus {
 .banner.ok { background: var(--ok-tint); border-color: var(--ok); color: var(--ok); }
 .banner.bad { background: var(--bad-tint); border-color: var(--bad); color: var(--bad); }
 .banner.warn { background: var(--warn-tint); border-color: var(--warn); color: var(--warn); }
+.banner.info { background: var(--accent-tint); border-color: var(--accent); }
+.card > #model-suggestion { margin-left: 0; margin-right: 0; max-width: none; }
+#model-suggestion form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
+#model-suggestion .note { margin: 0; }
 .banner ul { margin: 6px 0 0 18px; padding: 0; }
 .banner a { color: inherit; }
 /* ERRORS-001 (2026-12-10): the ONE shared details/error style — every error banner

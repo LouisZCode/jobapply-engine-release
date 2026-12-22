@@ -52,7 +52,7 @@ from lib import setup_page, telemetry_notice  # noqa: E402
 from lib import credits, daily, dbschema, friendly, keys as key_store  # noqa: E402
 from lib import decisions, rounds, single, words  # noqa: E402
 from lib import ready as prepared_jobs  # noqa: E402
-from lib import users  # noqa: E402
+from lib import model_list, users  # noqa: E402
 
 # Auto-setup: the database used to need a manual "Initialize" button on the home page.
 # It's now created silently the first time the app starts, if it isn't there yet — see
@@ -104,6 +104,8 @@ async def lifespan(app: FastAPI):
     # result lands in memory + app_state.json when it arrives. Login mode runs nothing
     # (nothing under a user's data may be read there).
     _syscheck_start()
+    # MODELS-001: which models the user's provider offers now — at most once a day.
+    model_list.refresh_soon()
     yield
 
 
@@ -780,6 +782,7 @@ def home_context():
     st = state.load_state()
     ctx["daily"] = daily.summary(st, effective_run_time(st["schedule_run_time"]),
                                  (brain_id, brain_model, brain_option))
+    ctx["model_suggestion"] = llm.model_suggestion()
     # SYSCHECK-001: the one system-check line at the BOTTOM of the page.
     ctx["syscheck"] = _syscheck_view()
     _home_job_blocks(ctx)
@@ -3229,7 +3232,7 @@ def _probe_candidates_for_save(provider):
     value = llm.saved_model_choice(provider) if connected else ""
     if provider == "claude":
         if not value.startswith(llm.CLAUDE_API_KEY_PREFIX):
-            value = llm.CLAUDE_API_KEY_DEFAULT_MODEL
+            value = llm.CLAUDE_API_KEY_PREFIX + model_list.choices("claude")[0]["id"]
     else:
         value = value or llm.provider_recommended(provider) or llm.APPLICATION_MODELS.get(provider)
     return llm.model_probe_candidates(provider, value)
@@ -3313,6 +3316,8 @@ def _intelligence_context(ctx, selected_provider=None, edit_mode=False):
     st = state.load_state()
     ctx["test_mode"] = actions.test_mode()
     ctx["key_help"] = key_store.KEY_HELP
+    model_list.refresh_soon()   # due once a day; this page shows the list it has
+    ctx["model_suggestion"] = llm.model_suggestion()
     # 3.2 Intelligence — the ONE AI (ONEAI-001). The card renders the provider rows
     # (each with its OWN status), the selected provider's model select and its
     # connect section. ?provider= wins (the browsed provider), else the saved AI,

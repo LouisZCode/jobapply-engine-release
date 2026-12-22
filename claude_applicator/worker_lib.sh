@@ -304,6 +304,17 @@ _refuse_unknown_worker() {
   return 64
 }
 
+# worker_pi_catalog <pi dir> — MODELS-001: hand the run's empty pi the model details the app
+# downloaded (app/lib/model_list.py), so a model newer than the installed pi is known with its
+# price and limits. Names and numbers only. Missing or broken = pi's built-in list, as before.
+worker_pi_catalog() {
+  local src="${JOBAPPLY_DATA:-$WORKER_LIB_DIR/..}/app/pi_models.json"
+  if [[ -s "$src" ]]; then
+    cp "$src" "$1/models-store.json" 2>/dev/null || true
+  fi
+  return 0
+}
+
 worker_name() {
   local w
   w="$(worker_knob WORKER)"
@@ -535,6 +546,7 @@ _worker_argv() {
       # providers read. Nothing is kept: no session file, the temp dir is removed.
       WORKER_AGENT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jobapply-pi.XXXXXX")"
       export PI_CODING_AGENT_DIR="$WORKER_AGENT_DIR"
+      worker_pi_catalog "$WORKER_AGENT_DIR"
       WORKER_ARGV=("$pi_bin" -p "$prompt" --model "$model" --no-session
             --approve -ne -ns -np --no-themes
             -e "$WORKER_LIB_DIR/../.pi/extensions/jobapply-guard.ts"
@@ -1281,6 +1293,7 @@ _text_worker_argv() {
       # (_pi_text_reply, with a plain-text fallback for non-JSON stdout).
       TEXT_AGENT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jobapply-pi.XXXXXX")"
       export PI_CODING_AGENT_DIR="$TEXT_AGENT_DIR"
+      worker_pi_catalog "$TEXT_AGENT_DIR"
       TEXT_ARGV=("$pi_bin" -p
             --model "$model"
             --no-session

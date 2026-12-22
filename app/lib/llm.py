@@ -51,7 +51,7 @@ import os
 import urllib.error
 import urllib.request
 
-from . import keys, state
+from . import keys, model_list, state
 
 DEFAULT_MODELS = {"zai": "glm-5.3-flash", "codex": None, "openrouter": None}
 # SINGLE SOURCE OF TRUTH for "which model does this provider run": the Profile brain
@@ -97,24 +97,12 @@ CLAUDE_METHODS = ("login", "api_key")
 # openai/<name> for codex, anthropic/<name> for Claude by API key; Claude by login
 # stores the CLI name as-is. OpenRouter has NO fixed list (one key, many models) —
 # the page renders a free-text field there.
-PROVIDER_MODELS = {
-    "zai": (
-        ("glm-5.3-flash", "GLM 5.3 Flash"),
-        ("glm-5.3", "GLM 5.3"),
-        ("glm-5.4", "GLM 5.4"),
-    ),
-    "claude": (
-        ("claude-haiku-5-5", "Claude Haiku 5.5"),
-        ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
-        ("claude-opus-5-5", "Claude Opus 5.5"),
-    ),
-    "codex": (
-        ("gpt-5.4-mini", "GPT-5.4 Mini"),
-        ("gpt-5.5", "GPT-5.5"),
-        ("gpt-5.3-codex", "GPT-5.3 Codex"),
-    ),
-    "openrouter": (),
-}
+# MODELS-001 (2026-12-22): the names live in lib/models.json (our picks) and the list on the
+# page comes from lib/model_list.py — what the provider offers now, our picks first. This
+# constant is the shipped picks: the order and labels when nothing was fetched yet.
+PROVIDER_MODELS = {pid: tuple((p["id"], p["label"]) for p in model_list.BUNDLED["picks"][pid])
+                   for pid in model_list.PROVIDERS}
+PROVIDER_MODELS["openrouter"] = ()
 
 # BRAIN-003 Stage 3b: legacy provider ids that now read as their current one —
 # `zai_cn` is retired (`zai` is ONE key; the model id picks the Z.ai platform).
@@ -147,16 +135,25 @@ def provider_models(provider):
     id, e.g. zai-coding-cn/glm-5.4) may carry a platform prefix — the page matches
     choices by bare name via saved_model_choice()."""
     pid = _current_id(provider)
-    if pid == "zai":
-        return [name for name, _label in PROVIDER_MODELS["zai"]]
+    return [_choice_value(pid, row["id"]) for row in _model_rows(pid)]
+
+
+def _choice_value(pid, name):
     if pid == "claude":
-        names = [name for name, _label in PROVIDER_MODELS["claude"]]
-        if claude_method() == "api_key":
-            return [CLAUDE_API_KEY_PREFIX + name for name in names]
-        return names
-    if pid == "codex":
-        return ["openai/" + name for name, _label in PROVIDER_MODELS["codex"]]
-    return []
+        return CLAUDE_API_KEY_PREFIX + name if claude_method() == "api_key" else name
+    return "openai/" + name if pid == "codex" else name
+
+
+def _model_rows(pid):
+    """model_list.choices with the user's saved model always among them. A saved Claude id
+    of the OTHER connection method does not count (its shape does not fit)."""
+    if pid not in model_list.PROVIDERS:
+        return []
+    saved = (_legacy_mapped(state.load_state().get("application_models") or {})).get(pid) or ""
+    saved = str(saved).strip()
+    if pid == "claude" and saved and not _claude_model_fits_method(saved, claude_method()):
+        saved = ""
+    return model_list.choices(pid, _bare_model_name(pid, saved))
 
 
 # The platform prefixes a provider's STORED ids may carry (the run ids — pi and the
@@ -185,15 +182,19 @@ def provider_model_choices(provider):
     display name, recommended marks the first row (the cheap default the card
     pre-selects). OpenRouter: [] — free text."""
     pid = _current_id(provider)
-    labels = dict(PROVIDER_MODELS.get(pid, ()))
-    out = []
-    for i, value in enumerate(provider_models(provider)):
-        out.append({
-            "value": value,
-            "label": labels.get(_bare_model_name(pid, value), value),
-            "recommended": i == 0,
-        })
-    return out
+    return [{"value": _choice_value(pid, row["id"]), "label": row["label"], "recommended": i == 0,
+             "note": row["note"], "group": row["group"], "new": row["new"]}
+            for i, row in enumerate(_model_rows(pid))]
+
+
+def model_suggestion():
+    """MODELS-001: what to say about the model in use — None, or model_list.suggestion plus
+    provider and value (what the Switch button posts; "" = nothing to switch to)."""
+    pid, model, _option = application_brain()
+    found = model_list.suggestion(pid, _bare_model_name(pid, model)) if pid else None
+    if not found:
+        return None
+    return dict(found, provider=pid, value=_choice_value(pid, found["to"]) if found["to"] else "")
 
 
 def provider_recommended(provider):
@@ -229,10 +230,7 @@ def model_display(provider, stored_id):
     pid = _current_id(provider)
     stored_id = (stored_id or "").strip()
     bare = _bare_model_name(pid, stored_id)
-    for name, label in PROVIDER_MODELS.get(pid, ()):
-        if name == bare:
-            return label
-    return stored_id
+    return model_list.label_for(pid, bare) or stored_id
 
 
 def saved_model_choice(provider):

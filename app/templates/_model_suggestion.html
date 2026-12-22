@@ -1,0 +1,21 @@
+{# MODELS-001: one line about the model in use, with a button. The app never switches by
+   itself; Switch posts to the normal save route, which tests the model first. #}
+{% if model_suggestion %}
+{% set ms = model_suggestion %}
+<div class="banner {{ 'info' if ms.kind == 'newer' else 'warn' }}" id="model-suggestion">
+  <span class="banner-line">
+    {% if ms.kind == 'gone' %}Your AI provider no longer lists {{ ms.label }}, so runs may stop working.
+    {% elif ms.kind == 'retiring' %}{{ ms.label }} will be switched off by its provider on {{ ms.date }}.
+    {% else %}A newer recommended model is available: {{ ms.to_label }}. You use {{ ms.label }}.{% endif %}
+  </span>
+  {% if ms.value %}
+  <form method="post" action="{{ url_for('connections_application_brain') }}{{ ret | default('') }}" data-test-provider="{{ ms.to_label }}">
+    <input type="hidden" name="brain" value="{{ ms.provider }}">
+    <input type="hidden" name="model_provider" value="{{ ms.provider }}">
+    <input type="hidden" name="model" value="{{ ms.value }}">
+    <button type="submit" class="btn small secondary">Switch to {{ ms.to_label }}</button>
+    <span class="note">We test it first. If the test fails, nothing changes.</span>
+  </form>
+  {% endif %}
+</div>
+{% endif %}

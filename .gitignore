@@ -73,6 +73,8 @@ setup/generated/
 app/.venv/
 app/keys.json
 app/app_state.json
+app/model_list.json
+app/pi_models.json
 
 # app/jobs/ — combined stdout/stderr logs from the Documents page's background
 # `claude -p` jobs (answer-bank generation, CV generation). Run artifacts, not source.

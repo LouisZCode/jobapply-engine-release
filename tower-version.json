@@ -1,6 +1,6 @@
 {
   "version": "0.1.2",
-  "notes": "Easier setup, new Ready for you page, and a fix for searches that did not run after setting up in the app.",
-  "engine": "438dbf8846ec0dc96340aa7ee514f09b5722b591",
-  "date": "2026-12-22T21:44:02Z"
+  "notes": "Your AI model list now stays up to date, and the app tells you when a newer recommended model is available.",
+  "engine": "0b42df15cf97b57b9d516658e93bcbf04417ba6b",
+  "date": "2026-12-22T22:40:30Z"
 }

@@ -13,6 +13,8 @@
   </div>
 {% endif %}
 
+{% include "_model_suggestion.html" %}
+
 {# ANY-USER-001 C7: with setup done, what happened and what waits comes first; while
    setup is missing, today's cards stay first and these follow them. #}
 {% if ready %}{% include "_home_jobs.html" %}{% endif %}

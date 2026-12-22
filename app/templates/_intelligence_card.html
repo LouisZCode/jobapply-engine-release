@@ -24,6 +24,7 @@
   {% endif %}
 
   <p class="note">JobApply uses one AI at a time. Selecting another keeps your saved connections.</p>
+  {% include "_model_suggestion.html" %}
   <div class="prov-list">
     {% for p in ai_providers %}
     <article class="prov-option{{ ' selected' if p.in_use }}{{ ' viewing' if intel_viewing and p.id == intel_selected }}" data-provider="{{ p.id }}">
@@ -88,8 +89,15 @@
       <label for="ai-model">Model</label>
       {% if intel.choices %}
       <select id="ai-model" name="model">
-        {% for m in intel.choices %}
-        <option value="{{ m.value }}" {{ 'selected' if m.value == intel.model_value }}>{{ m.label }}{% if m.recommended %} (recommended){% endif %}</option>
+        {% for group, title in (('pick', 'Recommended by JobApply'), ('other', 'Also available, not tested by us')) %}
+        {% set rows = intel.choices | selectattr('group', 'equalto', group) | list %}
+        {% if rows %}
+        <optgroup label="{{ title }}">
+          {% for m in rows %}
+          <option value="{{ m.value }}" {{ 'selected' if m.value == intel.model_value }}>{{ m.label }}{% if m.recommended %} (recommended){% endif %}{% if m.note %} · {{ m.note }}{% endif %}{% if m.new %} · new{% endif %}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
         {% endfor %}
       </select>
       {% else %}
