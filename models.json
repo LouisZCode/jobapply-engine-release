@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "updated": "2026-12-22",
+  "picks": {
+    "zai": [
+      {"id": "glm-5.3-flash", "label": "GLM 5.3 Flash", "note": "lowest cost"},
+      {"id": "glm-5.3", "label": "GLM 5.3", "note": ""},
+      {"id": "glm-5.4", "label": "GLM 5.4", "note": "strongest, costs most"}
+    ],
+    "claude": [
+      {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "note": "lowest cost"},
+      {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "note": "stronger, costs more"},
+      {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "note": "strongest, costs most"}
+    ],
+    "codex": [
+      {"id": "gpt-5.4-mini", "label": "GPT-5.4 Mini", "note": "lowest cost"},
+      {"id": "gpt-5.5", "label": "GPT-5.5", "note": ""},
+      {"id": "gpt-5.3-codex", "label": "GPT-5.3 Codex", "note": ""}
+    ]
+  },
+  "replaced_by": {},
+  "hide": ["healthcare", "cyber", "daybreak", "legal", "latest", "audio", "realtime", "image", "transcribe", "tts", "search"]
+}
