@@ -1,6 +1,6 @@
 {
   "version": "0.1.2",
-  "notes": "Your AI model list now stays up to date, and the app tells you when a newer recommended model is available.",
-  "engine": "0b42df15cf97b57b9d516658e93bcbf04417ba6b",
-  "date": "2026-12-22T22:40:30Z"
+  "notes": "Better remote searches, a shorter Almost matched list with only real close calls, and the app repairs itself if its Python is missing.",
+  "engine": "46fd0a2091f3e6baff97ba05e368d8ca19aa6e3b",
+  "date": "2026-12-23T13:46:55Z"
 }

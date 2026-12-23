@@ -456,7 +456,16 @@ and report to the user. Do **not** run the routine again until the user confirms
    `&f_TPR=r604800`; "remote" → `&f_WT=2` (an entry whose `filters` omits "remote" — the
    `location.onsite_hybrid_cities` catch — gets NO `f_WT`, so hybrid/onsite roles surface on purpose). Snapshot and
    confirm BOTH the results list AND the active filter pills (e.g. "Past 24 hours", "Remote")
-   actually rendered before reading cards. If a pill is missing, the filter didn't take:
+   actually rendered before reading cards. **The pill decides, not the address:** LinkedIn sends this
+   address on to `/jobs/search-results/`, drops `f_WT=2` from it and writes Remote as `f_SAL=…`
+   instead. That is the Remote filter, not a salary filter: never remove it and never log it as an
+   `ISSUE:`. For EVERY results page, page 2 and later too, open the same `/jobs/search/` address with
+   ALL its params plus `&start=<25 × (page − 1)>`; never build a `/jobs/search-results/` address
+   yourself (there `f_WT=2` is ignored and Remote is really off).
+   **Hybrid and On-site cards under an active Remote pill are normal:** when the real remote jobs run
+   out, LinkedIn fills the page with others. Judge such a card by its own label with the location rule
+   (no need to open it), keep reading the page for the remote ones between them, log no `ISSUE:`.
+   If a pill is missing, the filter didn't take (or the page is still loading: read once more first):
    re-navigate once; if it still fails, append `ISSUE: filters not applying (query #N)` to the run
    log and evaluate what rendered rather than halting. NEVER re-add the retired "posted in the
    past 24 hours" keyword suffix (removed 2026-08-06: measured against the real `f_TPR` filter it
@@ -501,6 +510,14 @@ and report to the user. Do **not** run the routine again until the user confirms
           const id = (key.startsWith(CARD) && key.slice(CARD.length)) || el.getAttribute('data-occludable-job-id') || el.getAttribute('data-job-id') || (href.match(/\/jobs\/view\/(\d+)/) || [])[1];
           if (!/^\d+$/.test(id || '') || (seen.get(id) || {}).title) continue;
           const box = key.startsWith(CARD) ? el : el.closest('li') || el;
+          // Newer page: title, company, location are the first three <p>; the aria-hidden copy of the
+          // title has no "Selected, " or "(Verified job)" around it.
+          const ps = key.startsWith(CARD) ? Array.from(box.querySelectorAll('p')) : [];
+          if (ps.length > 2) {
+            const title = text(ps[0].querySelector('span[aria-hidden="true"]')) || text(ps[0]).split('\n')[0];
+            seen.set(id, { job_id: id, title: title, company: text(ps[1]), location: text(ps[2]), url: 'https://www.linkedin.com/jobs/view/' + id + '/' });
+            continue;
+          }
           const lines = text(box).split('\n').map((l) => l.trim()).filter((l, i, all) => l && l !== all[i - 1]);
           const title = ((link && link.querySelector('strong') && text(link.querySelector('strong'))) || (lines[1] && lines[0].startsWith(lines[1]) ? lines[1] : lines[0]) || '').split('\n')[0];
           const rest = lines.filter((l) => !l.startsWith(title));
@@ -523,7 +540,7 @@ and report to the user. Do **not** run the routine again until the user confirms
       (or captured without a title), evaluate those as usual too.
    3. **Report — ONE call per page, after its last card, with every decision you made on it** (one
       line per card, `job_id|code|reason`, add `|close` only for a `role_mismatch` the user might
-      well want anyway). Exactly this form, the quoted `'DECISIONS'` included:
+      well want anyway — never for a hybrid, on-site or wrong-place job). Exactly this form, the quoted `'DECISIONS'` included:
       ```
       python3 cards.py done --query <N> --page <P> <<'DECISIONS'
       4300000001|match|duties fit the role brief

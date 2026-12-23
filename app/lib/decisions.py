@@ -11,6 +11,9 @@ from . import paths
 
 UTC_FMT = "%Y-%m-%d %H:%M:%S"
 ALMOST_DAYS = 14
+# Never a close call (the engine's cards.py NEVER_CLOSE); also hides marks of older rounds.
+NOT_ALMOST = ("title_excluded", "location", "language", "blocklist", "cooldown", "ghost",
+              "active_pipeline", "already_applied", "duplicate_posting", "closed")
 
 
 def ledger_path():
@@ -43,7 +46,8 @@ def latest():
 def almost(taken_ids, hidden_ids, now=None):
     """The "almost matched" jobs, newest first: the newest word on the job is a skip
     marked close, not older than 14 days, no application row, not hidden. (A job that
-    was matched later has that match as its newest word, so it drops out.)"""
+    was matched later has that match as its newest word, so it drops out.) A wrong place or a
+    title word the user excluded is no close call, whatever an older round marked."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     since = (now - datetime.timedelta(days=ALMOST_DAYS)).strftime(UTC_FMT)
     rows = []
@@ -51,6 +55,8 @@ def almost(taken_ids, hidden_ids, now=None):
         if (item.get("close") is not True or item.get("verdict") != "skip"
                 or str(item.get("at") or "") < since
                 or job_id in taken_ids or job_id in hidden_ids):
+            continue
+        if str(item.get("code") or "") in NOT_ALMOST:
             continue
         rows.append({key: str(item.get(key) or "")
                      for key in ("job_id", "at", "url", "title", "company", "location", "code")})

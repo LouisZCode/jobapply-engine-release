@@ -21,7 +21,7 @@ CODES = {
     "role_mismatch": ("not the work you are looking for",
                       "it is not the kind of work you are looking for"),
     "level": ("at another experience level", "it asks for another experience level"),
-    "location": ("in another city", "it is in another city"),
+    "location": ("not remote or in another city", "it is not remote or in another city"),
     "language": ("asking for another language",
                  "it asks for a language that is not on your list"),
     "no_answer": ("needed an answer you have not given",

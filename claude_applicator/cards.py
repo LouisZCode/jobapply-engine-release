@@ -41,8 +41,12 @@ CODES = ("already_applied", "duplicate_posting", "blocklist", "cooldown", "activ
          "no_answer", "letter_review", "account_required", "captcha", "unreadable",
          "closed", "submit_failed", "other")
 MATCH = "match"
-# Not title_excluded: the user ruled that word out, and one page can hold 17 of them.
-CLOSE_BY_DEFAULT = ("level", "location", "no_answer", "letter_review")
+# "Almost matched" is for real close calls. Not title_excluded and not location: the user ruled
+# those out, and LinkedIn fills remote searches with hybrid jobs (111 of 119 close marks in one
+# round, 2026-12-23). app/lib/decisions.py NOT_ALMOST hides older marks of other codes.
+CLOSE_BY_DEFAULT = ("level", "no_answer", "letter_review")
+NEVER_CLOSE = ("title_excluded", "location", "language", "blocklist", "cooldown", "ghost",
+               "active_pipeline", "already_applied", "duplicate_posting", "closed")
 MEMORY_CODES = ("role_mismatch", "level", "location", "language", "title_excluded")
 # Codes that only happen AFTER a card passed the gate (the report counts them as matched).
 AFTER_GATE_CODES = ("no_answer", "letter_review", "account_required", "captcha",
@@ -439,7 +443,7 @@ def parse_decision(line):
     if flag in ("close", "true", "false") and (sep or flag == "close"):
         said = flag != "false"
         reason = head.strip()
-    close = False if code == MATCH else (code in CLOSE_BY_DEFAULT if said is None else said)
+    close = False if code == MATCH or code in NEVER_CLOSE else (code in CLOSE_BY_DEFAULT if said is None else said)
     return job_id, code, re.sub(r"\s+", " ", reason).strip()[:300], close
 
 

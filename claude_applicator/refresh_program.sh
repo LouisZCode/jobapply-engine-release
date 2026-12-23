@@ -92,9 +92,17 @@ refresh_program() {
   # Interpreter: the app's venv first (PyYAML pinned there), else python3 on PATH. The
   # PATH is widened inside a subshell only — launchd hands this script a minimal PATH
   # and the wrappers add their own dirs later (STEP 0a).
-  local py="$repo_root/app/.venv/bin/python3"
-  if [[ ! -x "$py" ]]; then
+  # Each must really run and have PyYAML: a venv dies when its base Python is removed (Xcode,
+  # 2026-12-23), and Homebrew's python3 has no PyYAML while /usr/bin's may.
+  local py="$repo_root/app/.venv/bin/python3" try
+  if ! "$py" -c "import yaml" >/dev/null 2>&1; then
     py="$( { PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; command -v python3; } 2>/dev/null || true )"
+    # Apple's stub opens an install window when the command line tools are missing.
+    local apple=""
+    xcode-select -p >/dev/null 2>&1 && apple=/usr/bin/python3
+    for try in "$py" "$apple"; do
+      if [[ -n "$try" ]] && "$try" -c "import yaml" >/dev/null 2>&1; then py="$try"; break; fi
+    done
     if [[ -z "$py" ]]; then
       echo "[render] FAILED: Your saved program could not be refreshed — open Profile and press Save, then try again."
       echo "[render] reason: no interpreter found (no app/.venv/bin/python3, no python3 on PATH)"

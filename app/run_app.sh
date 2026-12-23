@@ -39,6 +39,11 @@ fi
 if [[ ! -d "$VENV_DIR" ]]; then
   echo "[run_app] creating venv at $VENV_DIR ..."
   python3 -m venv "$VENV_DIR"
+elif ! "$VENV_DIR/bin/python3" -c 'import sys' >/dev/null 2>&1; then
+  # The Python it was made with is gone (an update, or Xcode removed): the folder is there but
+  # nothing in it runs. It holds only installed packages, so build it again.
+  echo "[run_app] the app's Python no longer runs — rebuilding $VENV_DIR ..."
+  python3 -m venv --clear "$VENV_DIR"
 fi
 
 PY="$VENV_DIR/bin/python3"
