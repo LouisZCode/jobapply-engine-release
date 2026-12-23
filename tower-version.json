@@ -1,6 +1,6 @@
 {
   "version": "0.1.2",
-  "notes": "Better remote searches, a shorter Almost matched list with only real close calls, and the app repairs itself if its Python is missing.",
-  "engine": "46fd0a2091f3e6baff97ba05e368d8ca19aa6e3b",
-  "date": "2026-12-23T13:46:55Z"
+  "notes": "Setup shows a Save report file button when something is not working, and the usage statistics now cover setup steps and app opens. The list and the off switch are on Setup and Connections.",
+  "engine": "727526e28341d7d971b8235d4c6fb25d659fb09f",
+  "date": "2026-12-23T14:52:09Z"
 }

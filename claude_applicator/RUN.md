@@ -3,7 +3,7 @@
 Run from the app directory:
 
 ```bash
-cd ~/GitHub/automated_job_application/claude_applicator
+cd ~/GitHub/jobapply/claude_applicator
 ```
 
 | Command | What it does |

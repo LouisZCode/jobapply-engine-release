@@ -231,6 +231,7 @@
     <details class="err-details" id="syscheck-warning-details" {{ '' if syscheck.failed_details else 'hidden' }}><summary>Details</summary><pre class="log" id="syscheck-warning-log">{{ syscheck.failed_details }}</pre></details>
     {% endif %}
   </div>
+  {% include "_report_file.html" %}
 </div>
 {% endblock %}
 

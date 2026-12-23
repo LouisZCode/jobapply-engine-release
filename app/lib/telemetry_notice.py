@@ -16,6 +16,13 @@ SECTIONS = (
         (("user", "app_user"), "Your Job Apply user name."),
         (("install_id",), "A random number for this installation. It does not come from your Mac."),
     )),
+    ("When you start using Job Apply", (
+        (("user_created_at", "minutes_since_created"),
+         "When your user was created, and how long after that each of these reports happened."),
+        (("step", "steps_done"),
+         "Which of the five setup steps you have finished. Never what you typed in them."),
+        ((), "That you opened the app, at most once a day."),
+    )),
     ("After each run, a test run included", (
         (("round_ts", "started_at", "ended_at", "duration_s"), "When it started and ended, and how long it took."),
         (("trigger",), "Whether it was the schedule, \u201cRun now\u201d or a test."),

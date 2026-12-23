@@ -19,11 +19,9 @@ bash setup/setup.sh --check
 ```
 
 **Onboarding:** start the app (double-click `JobApply.command`, or open the JobApply desktop
-app). It asks two things at the door — whether you have Chrome and an AI assistant installed
-(it checks itself; if not, it links to the official download) and whether to add your CV now
-— then opens on Home, which lists what's set up and what's missing, each with a link: connect
-an AI → your info (name, email and a salary number are the only required fields, plus what to
-apply for) → CV → the files a run prepares → sign in to LinkedIn once.
+app). A new user lands on one **Setup** page with five steps, top to bottom: your CV → connect
+an AI → sign in to LinkedIn once → the jobs you want (the AI can suggest roles from your CV, for
+any profession; you decide) → try it with a test run. A new Mac: follow `docs/INSTALL_MAC.md`.
 
 **Developer path:** open Claude Code in this folder and ask it to set up / onboard (or run
 `/onboard`). The `onboard` skill drives the whole process conversationally — it interviews
@@ -79,27 +77,33 @@ The password separates people who share this Mac; it does not encrypt files.
 For development and tests: starting the server with `JOBAPPLY_DATA` set skips the
 login page and runs the old single-user way against that folder.
 
-## The app's pages (2026-12-11)
+## The app's pages (2026-12-23)
 
 | Page | What you do there |
 |---|---|
-| Home | See if everything is ready (AI, your data, LinkedIn), keep the Mac awake for the daily run; a system check runs once a day |
+| Setup | The first start: five steps from your CV to a test run |
+| Home | What the last run did (or why it did not run), what is ready for you, **apply to one job** from a link; whether everything is ready (AI, your data, LinkedIn), keep the Mac awake for the daily run; a system check runs once a day |
 | Profile | CVs (your saved CVs, the default one; click a CV to see its PDF next to the list; rename with the pencil; **create a CV** in a form with a live preview, or **update** an uploaded CV (your AI reads it into the form), **ask the AI to change something** (you accept each change), and save it as a PDF; the AI's time shows on each step — see `docs/CV_BUILDER.md`) · About you (the facts forms ask for; "Fill from my CV") · Background (your stories → the answer bank the writer uses) |
 | Connections | LinkedIn; the one AI (provider, model, key or login, tested automatically); AI usage by day / week / month |
-| Application Dashboard | Your applications with filters (date, status, company, prepared/submitted) · Don't apply to (companies, title words) |
+| Jobs | **Applications** with filters (date, status, company, mode) · **Ready for you**: prepared jobs, with "Submit for me", "I sent it myself" or "Discard" · **Almost matched**: jobs the AI skipped on a close call, with "Apply anyway" · **Don't apply to** (companies, title words) |
 | Schedule | Turn the daily run on, its time, how many per run, Prepare or Live; set up Gmail; test the writer |
 
 When something fails the page says what happened in one plain sentence and what to do; the
 technical text is under "Details" if someone needs it.
 
-## Which AI the app uses (updated 2026-12-10)
+## Which AI the app uses (updated 2026-12-23)
 
 One AI per user does everything: applications, the Gmail mail agent, the writer (answers and
 cover letters), "Fill from my CV" and the answer bank. Pick it on **Connections → Intelligence**:
 choose a provider, connect it, pick a model. Each provider shows its own status; the blue one is
 the AI in use. Connecting or changing anything runs one short real test automatically.
 
-| Provider | Connect with | Recommended model (the list offers a few more) |
+The model list is always current: the app asks your provider once a day which models it offers
+(this needs an API key) and shows our recommendations first, then "Also available, not tested by
+us". When a newer model is out or yours is being retired, the app says so with a Switch button; it
+never changes your model by itself. OpenRouter keeps a free-text field.
+
+| Provider | Connect with | Recommended model (the list offers more) |
 |---|---|---|
 | Z.ai | an API key (international or China account — the app finds which) | `glm-5.3-flash` |
 | Claude | your Claude account login (Claude CLI) **or** an Anthropic API key | `claude-haiku-5-5` |
@@ -133,8 +137,10 @@ two clicks in a row fail the round stops and says so ("The browser could not cli
 in a row — the round stopped."). Before each round the app refreshes your saved program from the
 latest version, so improvements reach every user without pressing Save.
 
-## What keeps a live round safe (2026-12-13)
+## What keeps a round safe (2026-12-23)
 
+- **Prepare mode cannot send.** The final Submit button is blocked inside the page itself, not only
+  in the AI's instructions. "Submit for me" lifts the block for that one job only.
 - **Only your switched-on searches run.** Each search in your profile can be switched off
   (`enabled: false`), capped (`max_pages`), and has a language (`lang`); the round skips switched-off
   ones and says so. Saving the Profile page keeps these settings.
@@ -154,5 +160,21 @@ latest version, so improvements reach every user without pressing Save.
   `python3 claude_applicator/record_check.py` (throwaway database, cleans up after itself).
 - **The AI provider not answering** (rate limit, overload, network): the round waits 1, 2, then
   4 minutes and retries, saying why; after 3 retries it stops with the reason.
+- **No silent nights:** Home says what the last run did, and tells you when a run was missed or
+  LinkedIn signed you out.
 - **After you change your CV**, the CVs tab offers to align your profile and answers with it; the
   AI proposes each change and you accept or skip it row by row.
+
+## When something does not work
+
+Home and Setup have "Something not working?" at the bottom: **Save report file** makes one zip with
+the logs of the last 7 days that you can send to the person who gave you JobApply. It names jobs and
+companies; your CV, profile, answer bank, applications list and keys are not in it.
+
+## What JobApply reports
+
+When you create a user, finish a setup step or open the app (once a day at most), after each round
+and after a night the round did not run, a short usage report goes to the
+maintainer (PostHog, EU servers): your name, email address and JobApply user name, the result,
+counts, the AI and its cost. Never your CV, answers, job titles, companies or keys. The full list
+and the switch to turn it off are in the app, on Setup and on Connections.

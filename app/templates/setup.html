@@ -150,6 +150,8 @@ to. Short usage statistics go to the maker of Job Apply. You can switch them off
   {% include "_telemetry.html" %}
 </div>
 
+{% include "_report_file.html" %}
+
 {% if current %}
 <p class="note"><a href="{{ url_for('onboarding_dismiss') }}">Not now, open the app</a></p>
 {% endif %}

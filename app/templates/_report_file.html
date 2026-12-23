@@ -1,0 +1,9 @@
+{# MONITOR-002: one file with the logs of the last 7 days, saved by the user and sent by the
+   user (lib/report_file.py). A plain download: the window asks where to save it. #}
+<details class="fold report-file" id="report-file">
+  <summary>Something not working?</summary>
+  <p>Save a report file and send it to the person who gave you Job Apply. It shows them what went wrong.</p>
+  <p class="note">It holds the logs of the last 7 days. They name jobs and companies, and the AI's notes can
+  mention an answer it gave. Your CV, profile, answer bank, applications list and keys are not in it.</p>
+  <p class="actions-row"><a class="btn secondary" href="{{ url_for('report_file_download') }}" download>Save report file</a></p>
+</details>

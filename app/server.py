@@ -40,7 +40,7 @@ if APP_DIR not in sys.path:
 
 from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse  # noqa: E402
-from fastapi.responses import FileResponse, PlainTextResponse  # noqa: E402
+from fastapi.responses import FileResponse, PlainTextResponse, Response  # noqa: E402
 import asyncio  # noqa: E402
 from starlette.background import BackgroundTask  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
@@ -48,7 +48,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fastapi.templating import Jinja2Templates  # noqa: E402
 
 from lib import actions, activity, cv_data, cv_render, cv_sync, jobs, live, llm, onboarding, paths, profile_io, state, usage  # noqa: E402
-from lib import setup_page, telemetry_notice  # noqa: E402
+from lib import report_file, setup_page, telemetry_notice, usage_reports  # noqa: E402
 from lib import credits, daily, dbschema, friendly, keys as key_store  # noqa: E402
 from lib import decisions, rounds, single, words  # noqa: E402
 from lib import ready as prepared_jobs  # noqa: E402
@@ -106,6 +106,8 @@ async def lifespan(app: FastAPI):
     _syscheck_start()
     # MODELS-001: which models the user's provider offers now — at most once a day.
     model_list.refresh_soon()
+    # MONITOR-001: the app was opened (at most one report a day; see lib/usage_reports.py).
+    usage_reports.note()
     yield
 
 
@@ -179,6 +181,8 @@ async def activity_log(request: Request, call_next):
             level="error" if status >= 500 else "warn" if status >= 400 else "info",
             **fields,
         )
+        if path not in ("/health", "/login", "/login/continue", "/logout"):
+            usage_reports.note()  # a setup step may just have been finished
     return response
 
 
@@ -1785,6 +1789,17 @@ async def setup_test(request: Request):
     else:
         flash("setup", test_banner={"ok": False, "message": err})
     return redirect("setup", "#step-test")
+
+
+@app.get("/report-file")
+def report_file_download():
+    """MONITOR-002: the logs of the last 7 days as one zip (Home and Setup). A plain `def`:
+    it reads and packs files, so it runs beside the event loop, not in it."""
+    data = report_file.build()
+    activity.log_event("action", name="report_file", ok=True)
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="{}"'.format(report_file.file_name()),
+        "Cache-Control": "no-store"})
 
 
 @app.post("/privacy/telemetry")

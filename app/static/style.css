@@ -1895,6 +1895,8 @@ code.inline {
 .fold > summary h2 { display: inline; }
 .fold { margin: 0 0 12px; }
 .fold[open] > summary { margin-bottom: 8px; }
+.report-file { margin: 14px 0 0; }
+.report-file p { margin: 0 0 10px; }
 
 /* ANY-USER-001 home: the one "Continue setup" card while setup is open. */
 .setup-card { border-color: var(--accent); }

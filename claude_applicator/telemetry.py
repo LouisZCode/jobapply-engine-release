@@ -8,7 +8,10 @@ a random install id), which versions, when, the result code, its status and stop
 closed list — never a health note or other AI text), the counts of this round (applied /
 prepared / seen / skipped per code / searches), the round's AI cost, the mode, the AI worker
 and model, and whether it was the schedule, "Run now" or a test. check_health.sh sends
-`round_missed` once per missed night. docs/cm/telemetry/WHAT_IS_SENT.md lists it all.
+`round_missed` once per missed night. The app (app/lib/usage_reports.py) sends `user_created`,
+`setup_step_done` and `app_opened` (at most one a day) through the `app` command. Every event
+says how many minutes after the user's creation it happened, so "created -> first run" can be
+read directly. docs/cm/telemetry/WHAT_IS_SENT.md lists it all.
 
 Rules (MONITOR-001):
   - the person is "<app user>@<install id>"; its PostHog profile also carries the profile's
@@ -42,6 +45,8 @@ import round_summary
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "telemetry.json")
 TIMEOUT_S = 8
+SETUP_STEPS = ("cv", "ai", "linkedin", "jobs", "test")   # app/lib/setup_page.py STEP_KEYS
+APP_EVENTS = ("user_created", "setup_step_done", "app_opened")
 
 # Key shapes (the leak gate's list) + Z.ai's "<32 hex>.<16>" + PostHog personal keys.
 KEY_RE = re.compile(
@@ -181,6 +186,36 @@ def distinct_id():
     return "{}@{}".format(user_name(), install_id())
 
 
+def user_created_at():
+    """When the app created this user (aware, UTC): `created` in user.json, beside the data
+    root. Only that one value is read; the file also holds the password's hash."""
+    path = os.path.join(os.path.dirname(os.path.abspath(data_root())), "user.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            record = json.load(fh)
+        if record.get("name") != os.environ.get("JOBAPPLY_USER"):
+            return None
+        return datetime.datetime.strptime(record["created"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def since_created(moment_iso):
+    """{user_created_at, minutes_since_created} for something that happened at `moment_iso`
+    (local when it carries no zone). None values when either time is unknown."""
+    created = user_created_at()
+    minutes = None
+    if created:
+        try:
+            moment = datetime.datetime.fromisoformat(moment_iso).astimezone(datetime.timezone.utc)
+            minutes = max(0, int((moment - created).total_seconds() // 60))
+        except (TypeError, ValueError):
+            pass
+    return {"user_created_at": created.isoformat() if created else None,
+            "minutes_since_created": minutes}
+
+
 def versions():
     root = os.path.dirname(HERE)
     out = {"app_version": None, "engine_release": None, "engine_commit": None}
@@ -303,6 +338,7 @@ def build_round_event(args):
         "cost_usd": round_cost(args.log) if args.log else None,
         "$set": person_props(),
     }
+    props.update(since_created(start or end))
     props.update(round_counts(start))
     props.update(versions())
     return {
@@ -327,6 +363,24 @@ def build_missed_event(args):
         "distinct_id": distinct_id(),
         "properties": props,
         "timestamp": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
+
+def build_app_event(args):
+    """One step in the app itself: user_created, setup_step_done or app_opened. `--at` is when
+    it happened, so an event that waited for the network keeps its real time."""
+    props = {"user": user_name(), "install_id": install_id(), "$set": person_props()}
+    if args.event == "setup_step_done":
+        props["step"] = args.step
+    if args.event == "app_opened":
+        props["steps_done"] = [s for s in SETUP_STEPS if s in (args.steps_done or "").split(",")]
+    props.update(since_created(args.at))
+    props.update(versions())
+    return {
+        "event": args.event,
+        "distinct_id": distinct_id(),
+        "properties": props,
+        "timestamp": datetime.datetime.fromisoformat(args.at).astimezone().isoformat(timespec="seconds"),
     }
 
 
@@ -379,12 +433,17 @@ def main(argv=None):
     m = sub.add_parser("missed")
     m.add_argument("--expected-at", required=True, type=_iso)
     m.add_argument("--why", default="unknown", choices=("mac_off", "not_signed_in", "unknown"))
+    a = sub.add_parser("app")
+    a.add_argument("--event", required=True, choices=APP_EVENTS)
+    a.add_argument("--at", required=True, type=_iso)
+    a.add_argument("--step", default=None, choices=SETUP_STEPS)
+    a.add_argument("--steps-done", default="")
     args = p.parse_args(argv)
     try:
         if not enabled():
             print("[telemetry] off (TELEMETRY: off) — nothing sent")
             return 0
-        build = build_missed_event if args.cmd == "missed" else build_round_event
+        build = {"missed": build_missed_event, "app": build_app_event}.get(args.cmd, build_round_event)
         ev = scrub(build(args), stored_key_values())
         print("[telemetry] {} {}".format(ev["event"], send([ev])))
     except Exception as exc:  # never let telemetry fail a round
