@@ -73,6 +73,7 @@
       <strong class="daily-mode {{ daily.mode }}">{{ daily.mode | capitalize }}</strong>
       <span>Up to {{ daily.limit }} application{{ 's' if daily.limit != 1 }} per run{% if daily.cap %} · {{ daily.cap }} per 24 hours{% endif %}</span>
       {% if daily.model %}<span>{{ daily.model }}</span>{% endif %}
+      <span>Email check {{ {'on': 'on', 'off': 'off'}.get(mail_check.state, 'not set up') }}</span>
     </div>
     {% if daily.searches %}
       <details class="daily-searches">

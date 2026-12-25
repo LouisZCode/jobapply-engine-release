@@ -91,6 +91,12 @@
   </p>
   {% endif %}
 
+  {% if mail_check.state == 'on' %}
+  {% if mail_check.last %}<p class="dash-count">Replies last checked {{ mail_check.last.when }}{% if mail_check.last.failed %}, but the check did not finish{% endif %}</p>{% endif %}
+  {% else %}
+  <p class="dash-count">The email check is {{ 'off' if mail_check.state == 'off' else 'not set up' }}, so new replies from companies are not shown here. <a href="{{ url_for('schedule_page') }}">Open Schedule</a></p>
+  {% endif %}
+
   {% if rows %}
     <div class="card table-card">
       <table class="data-table data-table--fit">

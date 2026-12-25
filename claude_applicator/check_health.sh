@@ -9,6 +9,8 @@
 #       alerted time kept in output/health_alerts.json
 #   (b) the sweep's last_ok_end is more than 26h old
 #   (c) either job's last_rc is nonzero, or the newest round ended unexpectedly
+#   (d) RESULT-001: the newest round ended cleanly but started no search, left searches
+#       unfinished, or has a submission without a confirmation. A day without a match is fine.
 # The same (b)/(c) alert is notified once a day, however often the Mac is signed in to.
 # MAILRUN-001: (b) and the sweep half of (c) only apply while `MAIL_STEPS: on` is set in
 # run_config.txt (default off — the round runs no mail steps, so a missing or old sweep
@@ -112,6 +114,17 @@ for job_name, entry in jobs:
     rc = entry.get("last_rc")
     if rc not in (None, 0):
         alerts.append("{} last_rc={}".format(job_name, rc))
+
+# RESULT-001: rc 0 is not a result. Only for a round that ended cleanly; the rest is above.
+if not alerts or all(a.startswith("mail sweep") or a.startswith("sweep ") for a in alerts):
+    outcome, unsure = last.get("outcome"), last.get("unresolved")
+    if outcome == "needs_review":
+        alerts.append("{} submission(s) without a confirmation. Check before you apply again".format(unsure))
+    elif outcome == "blocked":
+        why = last.get("reason") if last.get("code") not in ("ok", "no_match") else ""
+        alerts.append("no search started" + (": " + str(why) if why else ""))
+    elif outcome == "partial":
+        alerts.append("{} of {} searches finished".format(last.get("queries_done"), last.get("queries_planned")))
 
 if alerts:
     print("ALERT: " + " | ".join(alerts))

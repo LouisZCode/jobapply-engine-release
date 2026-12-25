@@ -28,9 +28,9 @@ SECTIONS = (
         (("trigger",), "Whether it was the schedule, \u201cRun now\u201d or a test."),
         (("mode",), "Prepare or Live."),
         (("worker", "model"), "Which AI and which model you use."),
-        (("ok", "rc", "status", "stop_reason"), "How it ended: a status, a result number and a reason from a fixed list."),
-        (("applied", "prepared", "seen", "skipped", "queries_done", "queries_planned"),
-         "Counts only: applications sent or prepared, jobs looked at, jobs skipped for each fixed reason, searches."),
+        (("ok", "rc", "status", "stop_reason", "outcome"), "How it ended: a status, a result number and a reason from a fixed list."),
+        (("applied", "prepared", "unresolved", "seen", "skipped", "queries_done", "queries_started", "queries_planned"),
+         "Counts only: applications sent, prepared or not confirmed, jobs looked at, jobs skipped for each fixed reason, searches."),
         (("cost_usd",), "The estimated AI cost of the run."),
     )),
     ("When a planned night run did not happen", (

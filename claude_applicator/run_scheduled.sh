@@ -426,7 +426,12 @@ elif [[ "$MAIL_READY" -ne 1 ]]; then
 else
   echo "[0] pre-run mail sweep"
   TL_STEP_LABEL=0
-  tl_run "$DIR/run_mail_sweep.sh" || true
+  # MAILRUN-001 (2026-12-25): the same AI check as step 4. The rule-based sweep used to run
+  # here and left the AI only the emails it could not sort.
+  if ! tl_run "$DIR/run_mail_agent.sh" && (( ! TL_STOPPED )); then
+    echo "[0] mail check failed — falling back to regex sweep"
+    tl_run "$DIR/run_mail_sweep.sh" || true
+  fi
   if (( TL_STOPPED )); then time_limit_mail_health; time_limit_exit_early; fi   # CAP-001 (b)
 fi
 
@@ -687,6 +692,10 @@ if [[ "$STATE" == LOGGED_IN* ]]; then
     QUERY_COUNT=$(wc -w <<< "$QUERY_NUMS" | tr -d ' ')
     if (( QUERY_COUNT == 0 )); then
       echo "[3] no searches switched on — nothing to search this round"
+    else
+      # RESULT-001: written before the first search, so a round that starts none still says
+      # how many it owed (round_summary.py reads this line).
+      echo "[3] plan: $QUERY_COUNT searches"
     fi
   fi
   # Rolling-24h usage, mirroring the routine's own cap query (prepare counts prepared).
@@ -1010,9 +1019,9 @@ else
   reconcile_pending_step "3c" ""
 fi
 
-# STEP 4 — post-run MAIL AGENT (LOOP-003): the Sonnet agent organizes Gmail + reconciles the
-# DB right after the apply round, so mail is sorted before the next day. Falls back to the
-# deterministic regex sweep if the agent run fails (rc!=0) — both are msg_id-idempotent.
+# STEP 4 — the reply check again after the round (run_mail_agent.sh → check_replies.py), so the
+# confirmations of this round are recorded. Falls back to the deterministic regex sweep when it
+# fails (rc!=0) — both are msg_id-idempotent.
 if [[ -n "${JOBAPPLY_SKIP_SWEEPS:-}" ]]; then
   echo "[4] post-run mail agent SKIPPED (JOBAPPLY_SKIP_SWEEPS set — test run)"
 elif [[ "$MAIL_STEPS" != "on" ]]; then

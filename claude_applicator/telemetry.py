@@ -328,6 +328,10 @@ def build_round_event(args):
         "ok": rc == 0,
         "stop_reason": code,
         "status": rec.get("status"),
+        # RESULT-001: `ok` only says the program ended cleanly; `outcome` says what it achieved.
+        "outcome": rec.get("outcome") if rec.get("outcome") in round_summary.OUTCOMES else "unknown",
+        "unresolved": rec.get("unresolved"),
+        "queries_started": rec.get("queries_started"),
         "skipped": {k: int(v) for k, v in skipped.items() if k in round_summary.SKIP_CODES},
         "seen": rec.get("seen"),
         "queries_done": rec.get("queries_done"),
@@ -339,7 +343,10 @@ def build_round_event(args):
         "$set": person_props(),
     }
     props.update(since_created(start or end))
-    props.update(round_counts(start))
+    if isinstance(rec.get("applied"), int) and isinstance(rec.get("prepared"), int):
+        props.update(applied=rec["applied"], prepared=rec["prepared"])   # the same counts Home shows
+    else:
+        props.update(round_counts(start))
     props.update(versions())
     return {
         "event": "round_finished",

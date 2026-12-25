@@ -110,6 +110,39 @@ def code_for(rc, note="", crashed=False, red_flag=False, incomplete=False,
     return "no_searches" if no_searches else "no_match"
 
 
+# RESULT-001: what the round really achieved, separate from its exit code. Home, the health
+# check and telemetry all read this one value from the ledger.
+#   completed     every planned search ran, or a limit was reached after work was done
+#   no_match      every planned search ran and no job fitted
+#   blocked       no search started
+#   partial       some searches ran, others did not
+#   needs_review  a Submit was clicked and no confirmation was found
+#   failed        it broke before anything was finished
+#   skipped       another round was running
+#   unknown       the evidence is missing
+OUTCOMES = ("completed", "no_match", "blocked", "partial", "needs_review", "failed",
+            "skipped", "unknown")
+LIMITS = ("daily_cap", "round_limit")
+
+
+def outcome_for(code, rc, acted, started, done, planned, unresolved, limit_hit=False):
+    if code == "lock_held":
+        return "skipped"
+    if unresolved:
+        return "needs_review"
+    if not started and not acted:
+        if rc == 0 and code in ("ok", "no_match") and not planned:
+            return "unknown"                       # no plan and no search in the log
+        return "blocked" if rc == 0 or code in RC_CODES.values() else "failed"
+    if rc == 0 and code != "red_flag":
+        if limit_hit or (planned and done >= planned):
+            return "completed" if acted or limit_hit else "no_match"
+        if not planned:
+            return "unknown"
+        return "partial"
+    return "partial" if acted or done else "failed"
+
+
 def status_for(code, rc, applied, prepared):
     if applied:
         return "applied"
@@ -248,6 +281,29 @@ def db_counts(root, started, ended):
     return applied, prepared
 
 
+def unresolved_count(root, started, ended):
+    """Applications of this round whose Submit was clicked but never confirmed. None = the
+    database could not be read, which is not the same as zero."""
+    db = os.path.join(root, "applications.db")
+    if not os.path.isfile(db):
+        return None
+
+    def utc(moment):
+        return moment.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    try:
+        con = sqlite3.connect("file:{}?mode=ro".format(db), uri=True, timeout=5)
+        try:
+            return con.execute(
+                "SELECT COUNT(*) FROM applications WHERE status='pending' "
+                "AND status_updated_at >= ? AND status_updated_at <= ?",
+                (utc(started), utc(ended + datetime.timedelta(seconds=1)))).fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+
+
 def skip_counts(root, ts, run_text):
     """(seen or None, {code: n}) — from the decisions ledger (C2) when this round has lines
     there, otherwise from the `skipped_*` lines of the run log."""
@@ -300,9 +356,10 @@ def build(root, ts, rc=None, log=None, run_logs=(), code=None, ended=None, kind=
             crashed = True
             rc = 1 if rc is None else rc
 
-    applied, prepared, seen, skipped = 0, 0, 0, {}
+    applied, prepared, seen, skipped, unresolved = 0, 0, 0, {}, 0
     if code != "lock_held":   # the rows in this window belong to the round that held the lock
         applied, prepared = db_counts(root, started, ended)
+        unresolved = unresolved_count(root, started, ended)
         seen, skipped = skip_counts(root, ts, run_text)
         if seen is None:
             seen = sum(skipped.values()) + applied + prepared
@@ -320,7 +377,10 @@ def build(root, ts, rc=None, log=None, run_logs=(), code=None, ended=None, kind=
             no_searches="no searches switched on" in log_text,
             acted=bool(applied or prepared))
 
-    launched = re.findall(r"^\[3\] query #\d+ \(\d+/(\d+)\) attempt", log_text, re.M)
+    launched = re.findall(r"^\[3\] query #(\d+) \(\d+/(\d+)\) attempt", log_text, re.M)
+    plan = re.search(r"^\[3\] plan: (\d+) searches", log_text, re.M)
+    planned = int(plan.group(1)) if plan else max([int(n) for _q, n in launched] or [0])
+    begun = {q for q, _n in launched}
     done = set(re.findall(r"QUERY #(\d+) COMPLETE", run_text))
     costs = re.findall(r"^\[q\d+\.a\d+ \$([0-9]+(?:\.[0-9]+)?)", log_text, re.M)
     return {
@@ -329,7 +389,11 @@ def build(root, ts, rc=None, log=None, run_logs=(), code=None, ended=None, kind=
         "status": status_for(code, rc, applied, prepared),
         "code": code, "reason": CODES.get(code, CODES["error"]),
         "applied": applied, "prepared": prepared, "seen": seen, "skipped": skipped,
-        "queries_done": len(done), "queries_planned": max([int(n) for n in launched] or [0]),
+        "outcome": outcome_for(code, rc, bool(applied or prepared), len(begun), len(done), planned,
+                               unresolved, "daily cap reached" in log_text + run_text
+                               or "round limit reached" in log_text),
+        "unresolved": unresolved,
+        "queries_done": len(done), "queries_started": len(begun), "queries_planned": planned,
         "cost_usd": round(sum(float(c) for c in costs), 4),
     }
 

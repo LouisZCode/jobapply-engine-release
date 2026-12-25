@@ -75,6 +75,32 @@ def _view(headline, tone="plain", detail="", **more):
     return view
 
 
+def _result(record, applied, prepared, seen):
+    """RESULT-001: (headline, tone, detail) from the round's `outcome`, or None for an older
+    record without one and for the outcomes whose wording below already fits."""
+    outcome, code = record.get("outcome"), record.get("code")
+    planned, done = _count(record.get("queries_planned")), _count(record.get("queries_done"))
+    acted = " and ".join(t for t in ("{} sent".format(applied) if applied else "",
+                                     "{} prepared".format(prepared) if prepared else "") if t)
+    if outcome == "needs_review":
+        n = _count(record.get("unresolved")) or 1
+        return ("{} not confirmed".format(words.plural(n, "submission")), "warn",
+                ("{}. ".format(acted) if acted else "")
+                + "Check with the company before you apply there again.")
+    if outcome == "blocked" and code == "daily_cap":
+        return "No search started. Your 24-hour limit is full.", "warn", ""
+    if outcome == "blocked" and code in ("ok", "no_match"):
+        return "No search started", "warn", "The reason was not recorded."
+    if outcome == "partial" and planned > done:
+        left = words.plural(planned - done, "search", "searches") + " unfinished"
+        why = words.RUN.get(code, "") if code not in ("ok", "no_match") else ""
+        return "{}. {}.".format(acted, left) if acted else left[0].upper() + left[1:] + ".", "warn", why
+    if outcome == "no_match" and planned:
+        return ("Checked {}. No matches this time.".format(words.plural(planned, "search", "searches")),
+                "plain", "Looked at {}.".format(words.plural(seen, "job")) if seen else "")
+    return None
+
+
 def _from_record(record):
     status, code = record.get("status"), record.get("code")
     applied, prepared = _count(record.get("applied")), _count(record.get("prepared"))
@@ -106,6 +132,10 @@ def _from_record(record):
         headline, tone, run_now = "The run did not happen", "bad", True
     else:
         headline, tone, run_now = "The run did not finish", "bad", True
+    result = _result(record, applied, prepared, seen) if status != "signed_out" else None
+    if result:
+        headline, tone, detail = result
+        run_now = run_now and record.get("outcome") != "needs_review"
     groups, more = _groups(record.get("skipped"))
     ended = _moment(record.get("ended_at")) or _moment(record.get("started_at"))
     shown_when = words.when(ended)
@@ -120,7 +150,7 @@ def _from_missed(missed):
     why = {"mac_off": "The Mac was off or restarting at that time.",
            "not_signed_in": "Nobody was signed in to the Mac at that time."}.get(
                missed.get("why_code"), "We do not know why.")
-    return _view("The daily run did not happen", "bad", why, when=words.when(at), run_now=True)
+    return _view("The scheduled run didn't start", "bad", why, when=words.when(at), run_now=True)
 
 
 def _first_run(schedule_installed, run_time, busy, now=None):

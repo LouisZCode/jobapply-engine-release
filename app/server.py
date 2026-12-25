@@ -48,7 +48,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fastapi.templating import Jinja2Templates  # noqa: E402
 
 from lib import actions, activity, cv_data, cv_render, cv_sync, jobs, live, llm, onboarding, paths, profile_io, state, usage  # noqa: E402
-from lib import report_file, setup_page, telemetry_notice, usage_reports  # noqa: E402
+from lib import mail_check, report_file, setup_page, telemetry_notice, usage_reports  # noqa: E402
 from lib import credits, daily, dbschema, friendly, keys as key_store  # noqa: E402
 from lib import decisions, rounds, single, words  # noqa: E402
 from lib import ready as prepared_jobs  # noqa: E402
@@ -786,6 +786,7 @@ def home_context():
     st = state.load_state()
     ctx["daily"] = daily.summary(st, effective_run_time(st["schedule_run_time"]),
                                  (brain_id, brain_model, brain_option))
+    ctx["mail_check"] = mail_check.summary()
     ctx["model_suggestion"] = llm.model_suggestion()
     # SYSCHECK-001: the one system-check line at the BOTTOM of the page.
     ctx["syscheck"] = _syscheck_view()
@@ -4123,7 +4124,7 @@ def _gmail_setup_run_and_store(wait_for_signin=False):
     round's own MAIL_READY test fails (actions.install_mail_reader — idempotent),
     (3) ONE read-only Gmail test (actions.gmail_test) that now also reads the
     connected address with the same process's one users().getProfile call. Ends in
-    ONE stored message — ok → "Gmail is ready: connected, reader installed, test
+    ONE stored message — ok → "Gmail is connected. Now turn on the email check.
     ok."; failure → "Gmail setup stopped at <step>: <short reason>." The test's
     verdict {ok, reason, address, at} is stored (key gmail_test); the address lives
     ONLY in app_state and on the user's own page — never in activity or stdout logs.
@@ -4174,7 +4175,7 @@ def _gmail_setup_run_and_store(wait_for_signin=False):
                            "at": now()}
             if test_record["ok"]:
                 outcome = {"ok": True, "step": "",
-                           "message": "Gmail is ready: connected, reader installed, test ok.",
+                           "message": "Gmail is connected. Now turn on the email check.",
                            "details": "", "at": test_record["at"]}
             else:
                 fr = friendly.friendly_gmail_setup(
@@ -4270,6 +4271,12 @@ def schedule_context():
     # "Gmail is ready" from an old setup is hidden once Gmail is no longer ready (e.g.
     # the sign-in files were removed), and an old failure is hidden once it is ready.
     if ctx["gmail_setup"] and bool(ctx["gmail_setup"].get("ok")) != ctx["gmail_ready"]:
+        ctx["gmail_setup"] = None
+    # MAILRUN-001: connected is not the same as checking. The card says On only when the
+    # round's own switch is on; the "now turn it on" end message goes once it is.
+    ctx["mail_check"] = mail_check.summary(ready=ctx["gmail_ready"])
+    ctx["mail_label"] = (profile_io.load_profile() or {}).get("mail_label") or "Job Applications"
+    if ctx["mail_check"]["state"] == "on" and (ctx["gmail_setup"] or {}).get("ok"):
         ctx["gmail_setup"] = None
     # ONE hint for the FIRST missing piece / the last failure (the not-set-up body).
     # ERRORS-001: a raw test reason (a library error) becomes the short plain
@@ -4448,6 +4455,15 @@ async def schedule_turn_off(request: Request):
                        reason=None if result.get("ok") else
                        _log_reason(result.get("details") or result.get("message")))
     flash("schedule", turnoff_result=result)
+    return redirect("schedule_page")
+
+
+@app.post("/schedule/mail-check")
+async def schedule_mail_check(request: Request):
+    """MAILRUN-001: the email check's on/off switch (MAIL_STEPS in run_config.txt)."""
+    on = (await request.form()).get("mail_check") == "on"
+    mail_check.switch(on)
+    activity.log_event("action", name="mail_check_switch", ok=True, on=on)
     return redirect("schedule_page")
 
 
@@ -4977,6 +4993,7 @@ async def dashboard_page(request: Request):
         except sqlite3.Error as exc:
             # ERRORS-001: one plain sentence; the raw sqlite text only under Details.
             ctx["db_error"] = friendly.friendly_dashboard_error(str(exc))
+    ctx["mail_check"] = mail_check.summary()
     ctx["filters"] = filters
     ctx["filters_active"] = _dashboard_filters_active(filters)
     return render(request, "dashboard.html", ctx)

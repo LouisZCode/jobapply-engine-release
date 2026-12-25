@@ -2,7 +2,7 @@
 {% block step %}
 <h1>Connect your accounts</h1>
 <p class="wizard-lede">Two connections: LinkedIn (required — it's where the jobs are)
-and Gmail (optional — lets the engine read verification codes and track replies).</p>
+and Gmail (optional — lets the app read the replies to your applications).</p>
 
 <div class="card">
   <div class="card-head">LinkedIn — required</div>
@@ -23,7 +23,7 @@ and Gmail (optional — lets the engine read verification codes and track replie
   <div class="card-head">Gmail — optional</div>
   {% if gmail_ok %}
   <p><span class="status-badge ok">Connected</span></p>
-  <p class="note">Verification emails and company replies are tracked automatically.</p>
+  <p class="note">Turn on the email check in Schedule to see company replies in your job list.</p>
   {% else %}
   {% if gmail_needs_credentials %}
   <div class="checklist">
@@ -39,9 +39,9 @@ and Gmail (optional — lets the engine read verification codes and track replie
     </div>
   </div>
   {% else %}
-  <p class="note">One consent click in Google: the engine gets <strong>read-only</strong>
-  access to fish out verification codes, plus the ability to label replies (never send
-  or delete). Your mail never leaves this Mac.</p>
+  <p class="note">One consent click in Google: the app may read and label your
+  email, never send or delete it. Emails that look like they are about a job application go
+  to your AI.</p>
   <form method="post" action="{{ url_for('onboarding_gmail_connect') }}">
     <button type="submit" class="btn small secondary">Connect Gmail</button>
   </form>

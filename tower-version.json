@@ -1,6 +1,6 @@
 {
   "version": "0.1.2",
-  "notes": "Setup shows a Save report file button when something is not working, and the usage statistics now cover setup steps and app opens. The list and the off switch are on Setup and Connections.",
-  "engine": "727526e28341d7d971b8235d4c6fb25d659fb09f",
-  "date": "2026-12-23T14:52:09Z"
+  "notes": "Email check: turn it on under Schedule to see company replies in your job list. Home now says clearly what the last run did.",
+  "engine": "bbdea9c0c172496f1ec957bb4f2f550e17934ec5",
+  "date": "2026-12-25T13:37:08Z"
 }
