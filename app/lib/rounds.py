@@ -88,7 +88,7 @@ def _result(record, applied, prepared, seen):
                 ("{}. ".format(acted) if acted else "")
                 + "Check with the company before you apply there again.")
     if outcome == "blocked" and code == "daily_cap":
-        return "No search started. Your 24-hour limit is full.", "warn", ""
+        return "No search started. Today's limit is full.", "warn", ""
     if outcome == "blocked" and code in ("ok", "no_match"):
         return "No search started", "warn", "The reason was not recorded."
     if outcome == "partial" and planned > done:

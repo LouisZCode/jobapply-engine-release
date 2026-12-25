@@ -145,7 +145,7 @@ latest version, so improvements reach every user without pressing Save.
   (`enabled: false`), capped (`max_pages`), and has a language (`lang`); the round skips switched-off
   ones and says so. Saving the Profile page keeps these settings.
 - **"Applications per run" limits the whole round**, not each AI launch. "Applications per day"
-  is a rolling 24 hours across all rounds.
+  counts from midnight to midnight on your Mac, across all rounds.
 - **Job languages:** a job is skipped when its post or a required language is not on your list
   (Profile → Job languages: English, German, Spanish). A checker decides, not the AI's guess; the
   guard refuses to start an application without the checker's stamp.

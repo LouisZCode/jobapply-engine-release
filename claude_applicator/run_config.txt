@@ -10,10 +10,10 @@
 # is ever actually submitted in this mode. Flip to `live` yourself only after you've reviewed
 # a batch of prepared applications and trust the agent's judgment on your profile/queries.
 MODE: prepare
-MAX_APPLIES_PER_RUN: 3         # warm-up default (DAILY_APPLY_CAP still bounds the rolling 24h) —
+MAX_APPLIES_PER_RUN: 3         # warm-up default (DAILY_APPLY_CAP still bounds the whole day) —
                                 # raise this once you trust the pipeline on your own profile/queries
                                 # (e.g. to 8-10 for a full daily round).
-DAILY_APPLY_CAP: 13            # rolling 24h, enforced via the DB across ALL runs that day
+DAILY_APPLY_CAP: 13            # per calendar day (midnight to midnight), via the DB across ALL runs that day
 ACTION_DELAY_SECONDS: 10-20    # randomized pause before EVERY page action
 APPLY_GAP_SECONDS: 90-240      # randomized extra pause between applications
 ROUND_MAX_MINUTES: 180         # a round stops itself after this many minutes (the AI is stopped, the round still ends cleanly); 0 or a non-number means 180

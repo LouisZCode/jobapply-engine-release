@@ -9,7 +9,7 @@
 -- prepared (review-ready). Timestamps are UTC text in EXACTLY this format: 'YYYY-MM-DD HH:MM:SS'
 -- (space separator — never 'T', never a 'Z' suffix). It must compare correctly against SQLite's
 -- datetime('now') in the daily-cap query: a 'T' separator sorts AFTER a space and silently
--- inflates the rolling-24h count (bit us once — job 4425094792).
+-- inflates the daily count (bit us once — job 4425094792).
 
 CREATE TABLE IF NOT EXISTS applications (
     job_id            TEXT PRIMARY KEY,             -- LinkedIn job id parsed from the URL (dedup key)

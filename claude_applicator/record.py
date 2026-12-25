@@ -43,7 +43,7 @@ replaced only by newly given answers. Only the duplicate rule for that one row i
 every other rule and limit binds.
 
 LIMITS (CAP-001): `pending` and `prepared` — never `applied` — also refuse once the
-rolling-24-hour count reached DAILY_APPLY_CAP (run_config.txt) or, when the wrapper
+count of today (since local midnight) reached DAILY_APPLY_CAP (run_config.txt) or, when the wrapper
 exported JOBAPPLY_ROUND_LIMIT + JOBAPPLY_ROUND_START, once this round's own rows reached
 the round limit. A limit prints one `LIMIT REACHED: …` line, exits 3 and writes nothing;
 see db_rules.limit_denial (fails closed: an unreadable count refuses too).

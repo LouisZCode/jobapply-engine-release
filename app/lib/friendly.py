@@ -227,8 +227,9 @@ _FOREIGN_PLIST_MESSAGE = ("A schedule with this name already belongs to another 
 
 # kind -> the ONE sentence for that failure (the task's exact copy).
 _SCHEDULE_SENTENCES = {
-    "keep_awake": "The Mac could not be kept awake. Try again; if it keeps failing, restart the app.",
+    "keep_awake": "The wake time could not be changed. Try again; if it keeps failing, restart the app.",
     "activate": "The daily run could not be turned on. Try again in a moment.",
+    "repair": "The daily run could not be repaired. Try again; if it keeps failing, turn it off and on.",
     "turnoff": "The daily run could not be turned off. Try again in a moment.",
 }
 

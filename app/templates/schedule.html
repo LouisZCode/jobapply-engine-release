@@ -29,7 +29,20 @@
       {% if turnoff_result.details %}<details class="err-details"><summary>Details</summary><pre class="log">{{ turnoff_result.details }}</pre></details>{% endif %}
     </div>
   {% endif %}
-  {% if schedule_installed %}
+  {% if schedule_installed and not schedule_verified %}
+    {# SCHED-001: macOS does not confirm the daily run at the saved time — never say it is on. #}
+    <div class="sched-status-row">
+      <span class="home-check todo" aria-hidden="true"></span>
+      <span class="sched-status-text">Schedule not verified</span>
+      <form method="post" action="{{ url_for('schedule_activate') }}">
+        <button type="submit" class="btn small">Repair</button>
+      </form>
+      <form method="post" action="{{ url_for('schedule_turn_off') }}">
+        <button type="submit" class="btn small secondary">Turn off</button>
+      </form>
+    </div>
+    <p class="note">Your Mac does not confirm a daily run at {{ run_time }}. Repair sets it up again.</p>
+  {% elif schedule_installed %}
     <div class="sched-status-row">
       <span class="home-check done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       <span class="sched-status-text">Daily run installed — runs every day at {{ run_time }}</span>
@@ -37,6 +50,7 @@
         <button type="submit" class="btn small secondary">Turn off</button>
       </form>
     </div>
+    {% if wake_mismatch %}<p class="note">Your Mac wakes at {{ wake.time }}, not for the run at {{ run_time }}. <a href="{{ url_for('home') }}#wake">Change it on Home</a></p>{% endif %}
   {% else %}
     <div class="sched-status-row">
       <span class="home-check todo" aria-hidden="true"></span>
@@ -282,6 +296,15 @@
   var busy = false;
   var pending = null;
 
+  function show(values) {
+    Object.keys(values).forEach(function (name) {
+      form.querySelectorAll('[name="' + name + '"]').forEach(function (el) {
+        if (el.type === 'radio') { el.checked = el.value === values[name]; }
+        else { el.value = values[name]; }
+      });
+    });
+  }
+
   function save(field) {
     var note = document.getElementById(NOTES[field] || '');
     if (busy) { pending = field; return; }
@@ -296,14 +319,22 @@
       .then(function (d) {
         busy = false;
         if (note) {
-          note.textContent = d.ok ? 'Saved'
-            : (d.errors && d.errors.length ? d.errors[0] : 'Not saved.');
+          note.textContent = !d.ok ? (d.errors && d.errors.length ? d.errors[0] : 'Not saved.')
+            : (d.wake ? 'Saved. Your Mac still wakes for the old time. Change it on Home.' : 'Saved');
+          note.classList.toggle('bad', !d.ok);
         }
+        if (d.reload) { window.location.reload(); return; }
+        // A refused change must not stay on screen as if it were set.
+        if (!d.ok && !pending && d.effective) { show(d.effective); }
         if (pending) { var next = pending; pending = null; save(next); }
       })
       .catch(function () {
         busy = false;
-        if (note) { note.textContent = 'Not saved — try again.'; }
+        pending = null;
+        if (note) {
+          note.textContent = 'No answer from the app. Reload this page to see what is saved.';
+          note.classList.add('bad');
+        }
       });
   }
 

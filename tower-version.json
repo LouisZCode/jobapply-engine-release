@@ -1,6 +1,6 @@
 {
   "version": "0.1.2",
-  "notes": "Email check: turn it on under Schedule to see company replies in your job list. Home now says clearly what the last run did.",
-  "engine": "bbdea9c0c172496f1ec957bb4f2f550e17934ec5",
-  "date": "2026-12-25T13:37:08Z"
+  "notes": "The daily limit now starts again at midnight. A new run time is only shown as saved once your Mac confirms it.",
+  "engine": "f546d80b56445dc008ce3b0194be420224cc7803",
+  "date": "2026-12-25T14:15:09Z"
 }

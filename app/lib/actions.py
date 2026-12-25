@@ -12,6 +12,7 @@ idempotent, and safe to actually run during tests.
 import base64
 import json
 import os
+import plistlib
 import re
 import shutil
 import signal
@@ -687,6 +688,11 @@ def install_schedule():
         steps.append("launchctl bootout ... : rc={}".format(bootout["returncode"]))
 
         bootstrap = _run(["launchctl", "bootstrap", "gui/{}".format(uid), dest])
+        for _ in range(2):              # the bootout above may still be finishing
+            if bootstrap["ok"]:
+                break
+            time.sleep(1)
+            bootstrap = _run(["launchctl", "bootstrap", "gui/{}".format(uid), dest])
         steps.append(
             "launchctl bootstrap gui/{} {} : {}".format(
                 uid, dest, "ok" if bootstrap["ok"] else bootstrap["stderr"]
@@ -702,6 +708,83 @@ def install_schedule():
         "stderr": "" if ok else "one or more install steps failed — see output above",
         "message": "",
     }
+
+
+def installed_run_time():
+    """"HH:MM" from this user's installed plist, "" when there is none or it is unreadable."""
+    path = os.path.join(paths.LAUNCH_AGENTS_DIR, _launchd_label("jobapply") + ".plist")
+    try:
+        with open(path, "rb") as fh:
+            # the template's comments contain `--`: fine for macOS, not for strict XML
+            raw = re.sub(rb"<!--.*?-->", b"", fh.read(), flags=re.S)
+        at = plistlib.loads(raw)["StartCalendarInterval"]
+        return "{:02d}:{:02d}".format(int(at["Hour"]), int(at["Minute"]))
+    except Exception:  # noqa: BLE001 — any damage means "we do not know"
+        return ""
+
+
+def schedule_verdict(hh_mm):
+    """SCHED-001: is the daily run really set for `hh_mm`? A file on disk is not proof, so
+    macOS is asked: both agents loaded, and the loaded time is this one. Read-only.
+    {ok, reason}: reason is "", "not_installed", "not_loaded" or "wrong_time"."""
+    if test_mode():
+        return {"ok": True, "reason": ""}
+    loaded_time = ""
+    for agent in ("jobhealth", "jobapply"):
+        if not _agent_installed(agent):
+            return {"ok": False, "reason": "not_installed"}
+        res = _run(["launchctl", "print", "gui/{}/{}".format(os.getuid(), _launchd_label(agent))],
+                   timeout=10)
+        if not res["ok"]:
+            return {"ok": False, "reason": "not_loaded"}
+        if agent == "jobapply":
+            hour = re.search(r'"Hour" => (\d+)', res["stdout"] or "")
+            minute = re.search(r'"Minute" => (\d+)', res["stdout"] or "")
+            if hour and minute:
+                loaded_time = "{:02d}:{:02d}".format(int(hour.group(1)), int(minute.group(1)))
+    if installed_run_time() != hh_mm or (loaded_time and loaded_time != hh_mm):
+        return {"ok": False, "reason": "wrong_time"}
+    return {"ok": True, "reason": ""}
+
+
+def apply_schedule(hh_mm, previous=""):
+    """Render, install and check the daily run for `hh_mm`. When any step fails, the
+    `previous` time (when there was one) is put back and checked too.
+    {ok, restored, details}: restored is only True when the old time is proven active."""
+    log = []
+
+    def attempt(when):
+        res = render_schedule(when)
+        log.append((res.get("stderr") or res.get("message") or "").strip())
+        if not res.get("ok"):
+            return False                 # never install files from a failed render
+        res = install_schedule()
+        log.append((res.get("stdout") or res.get("message") or "").strip())
+        verdict = schedule_verdict(when)
+        if not verdict["ok"]:
+            log.append("check for {}: {}".format(when, verdict["reason"]))
+        return bool(res.get("ok")) and verdict["ok"]
+
+    if attempt(hh_mm):
+        return {"ok": True, "restored": False, "details": ""}
+    restored = False
+    if previous:
+        untouched = not test_mode() and schedule_verdict(previous)["ok"]
+        restored = untouched or attempt(previous)
+    return {"ok": False, "restored": restored, "details": "\n".join(x for x in log if x)}
+
+
+def wake_mismatch(status, hh_mm):
+    """True when the Mac's daily wake-up is on but does not fit a run at `hh_mm`: it should be
+    at most 5 minutes before it, or in the same minute. An unreadable time is no mismatch."""
+    m = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)?$", (status or {}).get("time") or "", re.I)
+    if not (status or {}).get("on") or not m or not re.match(r"^\d{2}:\d{2}$", hh_mm or ""):
+        return False
+    hour = int(m.group(1))
+    if m.group(3):
+        hour = hour % 12 + (12 if m.group(3).upper() == "PM" else 0)
+    run = int(hh_mm[:2]) * 60 + int(hh_mm[3:])
+    return (run - hour * 60 - int(m.group(2))) % 1440 > 5
 
 
 def prewake_time(hh_mm):
@@ -844,6 +927,17 @@ def set_run_config_keys(mapping):
     os.replace(tmp, paths.RUN_CONFIG)  # atomic — a reader never sees half a file
 
     return all(found.values())
+
+
+def run_config_has(mapping):
+    """True when run_config.txt really holds these values now (read back from disk)."""
+    try:
+        with open(paths.RUN_CONFIG, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return False
+    return all(re.findall(r"^{}:\s*(\S+)".format(re.escape(k)), text, re.M)[:1] == [str(v)]
+               for k, v in mapping.items())
 
 
 def update_run_config(mode, max_applies):

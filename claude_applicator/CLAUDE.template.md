@@ -41,7 +41,7 @@ responses). The single thing held back for safety is the final submit click.
   4.7–4.8). Only when the `MODE:` line in `run_config.txt` reads `live` (re-read it from disk
   right before you submit).
 - Never exceed `MAX_APPLIES_PER_RUN` applies in one run, and never exceed `DAILY_APPLY_CAP`
-  across the rolling 24h (count from the DB — see **Safety & pacing**). 10/day is a deliberately
+  in one calendar day, midnight to midnight on this Mac (count from the DB — see **Safety & pacing**). 10/day is a deliberately
   conservative warm-up level (LinkedIn's own Easy Apply ceiling is ~50/24h); raise later only
   once live runs are trusted.
 
@@ -163,7 +163,7 @@ MODE submit gate, DB insert shape, red flags) is unchanged:
   active-pipeline, manual blocklist, ghost list, duplicate-posting). On a hit do NOT apply —
   log which check fired and end with a clear one-line explanation; {{user_first_name}} may not remember we
   already applied or blocked that company. These checks exist precisely for this case.
-- **Caps still bind.** The apply counts toward `DAILY_APPLY_CAP` (run the 24h count before
+- **Caps still bind.** The apply counts toward `DAILY_APPLY_CAP` (run the daily count before
   applying). There is no run window — this is a human-initiated apply at a human-chosen moment;
   run when launched. Everything else in Safety & pacing binds unchanged.
 - **CV selection.** Title override via `cv_by_title` first; no query context exists, so the
@@ -227,8 +227,8 @@ home IP — an honest browser. Don't undermine it, and keep behavior human-paced
   starting the next, sleep a fresh random `APPLY_GAP_SECONDS` (90-240) **regardless of where the last
   form was**. Never use a fixed/linear cadence on LinkedIn; let a gap run long now and then.
   Scroll/read like a human between steps on LinkedIn.
-- **Daily cap.** Before the run and again before EACH apply, count applies in the last 24h:
-  `SELECT COUNT(*) FROM applications WHERE (status='applied' AND applied_at >= datetime('now','-24 hours')) OR (status='pending' AND status_updated_at >= datetime('now','-24 hours'));`
+- **Daily cap.** Before the run and again before EACH apply, count today's applies (since local midnight):
+  `SELECT COUNT(*) FROM applications WHERE (status='applied' AND applied_at >= datetime('now','localtime','start of day','utc')) OR (status='pending' AND status_updated_at >= datetime('now','localtime','start of day','utc'));`
   (a `pending` row is a live submit already in flight — it counts; in prepare mode, count
   `status='prepared'` by `status_updated_at` instead). If the count is
   ≥ `DAILY_APPLY_CAP`, STOP for the day — do not apply more.
@@ -307,7 +307,7 @@ and report to the user. Do **not** run the routine again until the user confirms
 ## Per-run procedure
 1. **Preflight.** **Read `{{run_config_path}}` fresh from disk first** (the authoritative MODE / caps /
    pacing for this run — never trust a copy already in context), then read `profile.yaml`.
-   - **Daily cap:** run the 24h count (see **Safety & pacing**). If ≥ `DAILY_APPLY_CAP`, STOP for the day:
+   - **Daily cap:** run the daily count (see **Safety & pacing**). If ≥ `DAILY_APPLY_CAP`, STOP for the day:
      append a line starting with exactly `PREFLIGHT STOP: daily cap reached (<used>/<cap>)` to the run log
      (the shared run log the launch prompt names), then end the run. That marker — never a bare stop line — is
      what tells the wrapper this invocation ended DELIBERATELY, so the query is NOT relaunched as a cut-off
@@ -482,7 +482,7 @@ and report to the user. Do **not** run the routine again until the user confirms
    the earlier ones are fully exhausted AND apply slots still remain, and it stays bound by the same
    relevance gate, location gate, dedup and caps — it can only fill leftover slots.
 4. **For each result card (newest first) — the run ends ONLY when you hit `MAX_APPLIES_PER_RUN`
-   this run, reach `DAILY_APPLY_CAP` in 24h (re-check the count before every apply), or there are
+   this run, reach `DAILY_APPLY_CAP` for today (re-check the count before every apply), or there are
    genuinely no more result pages on the LAST query in `search_queries`. When
    a page is exhausted and no stop condition is met, go to the NEXT results page; when a whole
    query is exhausted, run the NEXT query (step 3) — never wind down with apply slots open and

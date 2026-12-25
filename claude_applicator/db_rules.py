@@ -50,7 +50,7 @@ this module.
 
 The LIMITS (CAP-001, separate from the rules above — record.py `pending` and
 `prepared` only, never `applied`, and never the guard): `limit_denial` refuses a new
-row once the rolling-24-hour count reached DAILY_APPLY_CAP, or once this ROUND's own
+row once today's count reached DAILY_APPLY_CAP, or once this ROUND's own
 count reached JOBAPPLY_ROUND_LIMIT. Unlike the suppression rules these FAIL CLOSED:
 an unreadable count or a broken round setting refuses, it never allows.
 
@@ -469,18 +469,20 @@ LIMIT_END_HINT = ("do not submit this one; write the QUERY #N COMPLETE line (SIN
 
 # The wrapper's count_used() verbatim (run_scheduled.sh): live mode counts `applied`
 # rows by applied_at plus unsettled `pending` rows by status_updated_at; prepare mode
-# counts `prepared` rows. Rolling 24 hours, UTC strings against sqlite's datetime('now').
+# counts `prepared` rows. Today = since midnight on this
+# Mac's clock (CAP-002, owner 2026-12-25; it was a rolling 24 hours, which let a full night
+# block the next one). Stored times are UTC, so local midnight is turned into UTC.
 _DAILY_COUNT_SQL = {
     "live": ("SELECT COUNT(*) FROM applications WHERE "
-             "(status='applied' AND applied_at >= datetime('now','-24 hours')) OR "
-             "(status='pending' AND status_updated_at >= datetime('now','-24 hours'))"),
+             "(status='applied' AND applied_at >= datetime('now','localtime','start of day','utc')) OR "
+             "(status='pending' AND status_updated_at >= datetime('now','localtime','start of day','utc'))"),
     "prepare": ("SELECT COUNT(*) FROM applications WHERE status='prepared' AND "
-                "status_updated_at >= datetime('now','-24 hours')"),
+                "status_updated_at >= datetime('now','localtime','start of day','utc')"),
 }
 # The round's own count: rows CREATED since the round started (first_seen is stamped
 # once by record.py and never changes, so pending -> applied does not move a row in
 # or out). The one exception is the approved job (ANY-USER-001 C4): it was created on
-# an earlier day, so it counts by status_updated_at once it left `prepared`. Old rows leaving the 24-hour window cannot change it; rows of other rounds
+# an earlier day, so it counts by status_updated_at once it left `prepared`. The daily count starting again at midnight cannot change it; rows of other rounds
 # and other days are older than the start stamp.
 # Parameters: round start, approved job id ('' = none), round start.
 _ROUND_COUNT_SQL = {
@@ -522,7 +524,7 @@ def limit_denial(conn, kind, *, data_root, env=None):
     try:
         used = conn.execute(_DAILY_COUNT_SQL[mode]).fetchone()[0]
         if used >= cap:
-            return ("LIMIT REACHED: {} of {} applications in the last 24 hours — "
+            return ("LIMIT REACHED: {} of {} applications today — "
                     "{}").format(used, cap, LIMIT_END_HINT)
         if round_raw:
             if not re.fullmatch(r"\d+", round_raw) or not _ROUND_START_RE.match(round_start):

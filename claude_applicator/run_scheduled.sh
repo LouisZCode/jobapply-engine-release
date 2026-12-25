@@ -698,16 +698,17 @@ if [[ "$STATE" == LOGGED_IN* ]]; then
       echo "[3] plan: $QUERY_COUNT searches"
     fi
   fi
-  # Rolling-24h usage, mirroring the routine's own cap query (prepare counts prepared).
+  # Today's usage (since midnight on this Mac, CAP-002), the same rule as db_rules.py and the
+  # routine's own cap query (prepare counts prepared).
   # PORT-001 B1: a live submit writes its row as 'pending' BEFORE the final Submit click and
   # only becomes 'applied' after confirmation — an unsettled pending row is an application
   # already in flight (it has no applied_at yet, so it counts by status_updated_at); without
   # it a crashed worker could push the round past the daily cap or the round budget.
   count_used() {
     if [[ "$MODE" == "prepare" ]]; then
-      sqlite3 "$DATA_ROOT/applications.db" "SELECT COUNT(*) FROM applications WHERE status='prepared' AND status_updated_at >= datetime('now','-24 hours');"
+      sqlite3 "$DATA_ROOT/applications.db" "SELECT COUNT(*) FROM applications WHERE status='prepared' AND status_updated_at >= datetime('now','localtime','start of day','utc');"
     else
-      sqlite3 "$DATA_ROOT/applications.db" "SELECT COUNT(*) FROM applications WHERE (status='applied' AND applied_at >= datetime('now','-24 hours')) OR (status='pending' AND status_updated_at >= datetime('now','-24 hours'));"
+      sqlite3 "$DATA_ROOT/applications.db" "SELECT COUNT(*) FROM applications WHERE (status='applied' AND applied_at >= datetime('now','localtime','start of day','utc')) OR (status='pending' AND status_updated_at >= datetime('now','localtime','start of day','utc'));"
     fi
   }
   cd "$DIR" || { echo "[3] cannot cd to $DIR — aborting"; exit 1; }

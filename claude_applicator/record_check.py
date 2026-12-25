@@ -126,8 +126,8 @@ Python and SQL skills, and experience with distributed systems and message queue
 """
 
 LIVE_COUNT_SQL = ("SELECT COUNT(*) FROM applications WHERE "
-                  "(status='applied' AND applied_at >= datetime('now','-24 hours')) OR "
-                  "(status='pending' AND status_updated_at >= datetime('now','-24 hours'))")
+                  "(status='applied' AND applied_at >= datetime('now','localtime','start of day','utc')) OR "
+                  "(status='pending' AND status_updated_at >= datetime('now','localtime','start of day','utc'))")
 
 ROW_JD = ("Record-check self-test job description. Build things with Python and SQL. "
           "Remote-friendly team.")
@@ -201,7 +201,7 @@ def count_prefix(db_path, pattern):
         conn.close()
 
 
-def count_live_24h(db_path):
+def count_live_today(db_path):
     """The wrapper's live count_used() — what DAILY_APPLY_CAP is compared with."""
     conn = connect_ro(db_path)
     try:
@@ -458,7 +458,7 @@ def run_check(report, record_path, jl_path, schema_path,
             report.skip("daily-limit",
                         "needs its own run_config.txt (a real data root's is never edited); step skipped")
         else:
-            used = count_live_24h(db_path)
+            used = count_live_today(db_path)
             with open(os.path.join(data_root, "run_config.txt"), "w", encoding="utf-8") as fh:
                 fh.write("MODE: live\nDAILY_APPLY_CAP: {}\n".format(used + 1))
             rows_before = count_rows(db_path)
@@ -466,7 +466,7 @@ def run_check(report, record_path, jl_path, schema_path,
             proc_a = run_tool([record_path] + row_args("pending", jd_path, ids["limit_a"], co, ti), env)
             fits_ok = (proc_a.returncode == 0
                        and count_rows(db_path) == rows_before + 1
-                       and count_live_24h(db_path) == used + 1)
+                       and count_live_today(db_path) == used + 1)
             co, ti = "RCSelftest LimitB Co", "Selftest Limit Bravo Engineer"
             proc_b = run_tool([record_path] + row_args("pending", jd_path, ids["limit_b"], co, ti), env)
             refused_ok = (proc_b.returncode == 3 and "LIMIT REACHED" in out_of(proc_b)
@@ -476,7 +476,7 @@ def run_check(report, record_path, jl_path, schema_path,
             row = fetch_row(db_path, ids["limit_a"])
             finalise_ok = (proc_f.returncode == 0 and row is not None
                            and row["status"] == "applied"
-                           and count_live_24h(db_path) == used + 1)
+                           and count_live_today(db_path) == used + 1)
             report.result(fits_ok and refused_ok and finalise_ok, "daily-limit",
                           "at the limit the next pending is refused — exit 3, LIMIT REACHED, nothing written — "
                           "and applied still finalises the pending row")

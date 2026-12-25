@@ -448,6 +448,7 @@ h1 + .card { margin-top: 4px; }
 /* The auto-save confirmation next to the changed field (aria-live="polite" in the
    template). Green — it is status, not decoration; hidden while empty. */
 .save-note { font-size: 12.5px; color: var(--ok); margin: 4px 0 0; }
+.save-note.bad { color: var(--bad); }
 .save-note:empty { display: none; }
 
 /* The mode radios: a real fieldset with a legend styled like a .field label. */

@@ -776,6 +776,11 @@ def home_context():
     # pre-wake, turning OFF is always allowed. Keep-awake CAN be ON with no schedule
     # installed, and that state must look green and stay switchable.
     schedule_installed = bool(status["schedule_installed"])
+    home_time = effective_run_time(state.load_state()["schedule_run_time"])
+    ctx["schedule_verified"] = (not schedule_installed
+                                or actions.schedule_verdict(home_time)["ok"])
+    ctx["wake_mismatch"] = (schedule_installed
+                            and actions.wake_mismatch(ctx["keep_awake"], home_time))
     ctx["keep_awake_locked"] = (not ctx["keep_awake"].get("on")) and not schedule_installed
     ctx["job_status"] = jobs.status()
     # STREAM-001 Stage B1: the "Live run" card reads its metadata (exists/run/started/
@@ -1053,7 +1058,7 @@ async def power_keep_awake(request: Request):
             "message": "Set up your schedule first.",
         })
         return redirect("home")
-    run_time = state.load_state().get("schedule_run_time", "05:01")
+    run_time = effective_run_time(state.load_state().get("schedule_run_time", "05:01"))
     result = actions.set_keep_awake(turn == "on", run_time)
     if not result.get("ok"):
         # ERRORS-001: the canceled dialog keeps its own plain sentence (the user did
@@ -1502,7 +1507,8 @@ async def onboarding_finish(request: Request):
     if not errors:
         render_res = actions.render_schedule(hh_mm)
         install_res = actions.install_schedule()
-        ok = render_res.get("ok") and install_res.get("ok")
+        ok = bool(render_res.get("ok") and install_res.get("ok")
+                  and actions.schedule_verdict(hh_mm)["ok"])
         lines = ["$ bash setup/setup.sh --schedule " + hh_mm,
                  (render_res.get("stdout") or "").rstrip(), (render_res.get("stderr") or "").rstrip(),
                  "$ (install launch agents)",
@@ -4234,6 +4240,10 @@ def schedule_context():
 
     # 5.1: installed / off, gated by the SAME three truths as Home (no second rule).
     ctx["schedule_installed"] = bool(status["schedule_installed"])
+    ctx["schedule_verified"] = (ctx["schedule_installed"]
+                                and actions.schedule_verdict(run_time)["ok"])
+    ctx["wake"] = actions.keep_awake_status() if ctx["schedule_installed"] else {}
+    ctx["wake_mismatch"] = actions.wake_mismatch(ctx["wake"], run_time)
     ctx["truths"] = _readiness_three(status)
     ctx["can_activate"] = all(t["done"] for t in ctx["truths"])
     ctx["missing_hints"] = list(dict.fromkeys(
@@ -4373,29 +4383,56 @@ async def schedule_settings(request: Request):
                                 running_job["name"] in ("daily_run", "test_run")):
             errors.append("Wait until this run finishes to change the mode or application limit.")
 
-    reinstalled = False
-    if errors:
-        activity.log_event("action", name="schedule_settings", ok=False,
-                           reason=_log_reason("; ".join(errors)))
-    else:
-        actions.update_run_config(mode, max_applies)
+    # SCHED-001: "Saved" means installed and checked. The time goes first (it can fail and is
+    # put back); only then the settings file, read back from disk; only then the page's copy.
+    reinstalled = unproven = False
+    if not errors:
         previous_time = str(st.get("schedule_run_time", "05:01"))
         # Reinstall when the EFFECTIVE time changes: this also catches a stored
         # off-grid time (05:01) converging onto the grid (05:00) — launchd fires at
         # the plist's time, so a saved 05:01 must re-render + re-install at 05:00
         # even when the owner only came here to change the mode.
         if _status["schedule_installed"] and hh_mm != previous_time:
-            actions.render_schedule(hh_mm)
-            actions.install_schedule()
-            reinstalled = True
-        state.update_state(schedule_run_time=hh_mm, schedule_max_applies=max_applies,
-                           schedule_mode=mode)
-        activity.log_event("action", name="schedule_settings", ok=True,
-                           run_time=hh_mm, max_applies=max_applies, mode=mode,
-                           reinstalled=reinstalled)
+            old = actions.installed_run_time() or effective_run_time(previous_time)
+            res = actions.apply_schedule(hh_mm, old)
+            reinstalled = res["ok"]
+            if res["ok"]:
+                state.update_state(schedule_run_time=hh_mm)
+            elif res["restored"]:
+                errors.append("The new time was not saved. Your daily run is still at {}.".format(old))
+            else:
+                unproven = True
+                errors.append("The new time was not saved, and we could not check the daily run. "
+                              "Press Repair.")
+            if not res["ok"]:
+                activity.log_event("action", name="schedule_install", ok=False, run_time=hh_mm,
+                                   restored=res["restored"], reason=_log_reason(res["details"]))
+    if not errors:
+        try:
+            actions.update_run_config(mode, max_applies)
+            written = actions.run_config_has({"MODE": mode, "MAX_APPLIES_PER_RUN": max_applies})
+        except OSError:
+            written = False
+        if written:
+            state.update_state(schedule_run_time=hh_mm, schedule_max_applies=max_applies,
+                               schedule_mode=mode)
+        else:
+            errors.append("The settings could not be saved. Try again.")
+    activity.log_event("action", name="schedule_settings", ok=not errors,
+                       run_time=hh_mm, max_applies=max_applies, mode=mode, reinstalled=reinstalled,
+                       reason=_log_reason("; ".join(errors)) if errors else None)
 
     if "application/json" in (request.headers.get("accept") or ""):
-        return JSONResponse({"ok": not errors, "errors": errors, "reinstalled": reinstalled})
+        if unproven:                    # the page reloads and shows Repair with this message
+            flash("schedule", settings_errors=errors)
+        now = state.load_state()
+        hour, minute = effective_run_time(now.get("schedule_run_time", "05:01")).split(":")
+        return JSONResponse({
+            "ok": not errors, "errors": errors, "reinstalled": reinstalled, "reload": unproven,
+            "wake": reinstalled and actions.wake_mismatch(actions.keep_awake_status(), hh_mm),
+            "effective": {"run_hour": hour, "run_minute": minute,
+                          "max_applies": str(now.get("schedule_max_applies", 3)),
+                          "mode": now.get("schedule_mode", "prepare")}})
     flash("schedule", settings_saved=not errors, settings_errors=errors or None)
     return redirect("schedule_page")
 
@@ -4417,22 +4454,20 @@ async def schedule_activate(request: Request):
         })
         return redirect("schedule_page")
     run_time = effective_run_time(st.get("schedule_run_time", "05:01"))
-    render_res = actions.render_schedule(run_time)
-    install_res = actions.install_schedule()
-    ok = bool(render_res.get("ok")) and bool(install_res.get("ok"))
+    repair = bool(status["schedule_installed"])
+    res = actions.apply_schedule(run_time)
+    ok = res["ok"]
     state.update_state(schedule_installed=ok, schedule_loaded_jobapply=ok)
-    activity.log_event("action", name="schedule_activate", ok=ok, run_time=run_time,
-                       reason=None if ok else
-                       _log_reason(render_res.get("details") or install_res.get("details")))
+    if ok:
+        state.update_state(schedule_run_time=run_time)
+    activity.log_event("action", name="schedule_activate", ok=ok, run_time=run_time, repair=repair,
+                       reason=None if ok else _log_reason(res["details"]))
     if ok:
         flash("schedule", activate_result={"ok": True, "message": ""})
     else:
         # ERRORS-001: ONE plain sentence + the raw install output only in Details
         # (scrubbed + capped) — never "one or more install steps failed" on a page.
-        raw = "\n".join(part for part in (render_res.get("stderr"), render_res.get("message"),
-                                           install_res.get("stdout"), install_res.get("stderr"),
-                                           install_res.get("message")) if part).strip()
-        fr = friendly.friendly_schedule_error(raw, kind="activate")
+        fr = friendly.friendly_schedule_error(res["details"], kind="repair" if repair else "activate")
         flash("schedule", activate_result={"ok": False, "message": fr["message"],
                                            "details": fr["details"]})
     return redirect("schedule_page")

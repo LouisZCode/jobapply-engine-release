@@ -66,12 +66,13 @@
       <a href="{{ url_for('schedule_page') }}">Edit schedule</a>
     </div>
     <p class="daily-time">
-      {% if status.schedule_installed %}Every day at <strong>{{ daily.time }}</strong>
+      {% if status.schedule_installed and not schedule_verified %}<strong>Schedule not verified.</strong> <a href="{{ url_for('schedule_page') }}">Repair it under Schedule</a>
+      {% elif status.schedule_installed %}Every day at <strong>{{ daily.time }}</strong>
       {% else %}Automatic runs off <span class="note">· Saved time {{ daily.time }}</span>{% endif %}
     </p>
     <div class="daily-facts">
       <strong class="daily-mode {{ daily.mode }}">{{ daily.mode | capitalize }}</strong>
-      <span>Up to {{ daily.limit }} application{{ 's' if daily.limit != 1 }} per run{% if daily.cap %} · {{ daily.cap }} per 24 hours{% endif %}</span>
+      <span>Up to {{ daily.limit }} application{{ 's' if daily.limit != 1 }} per run{% if daily.cap %} · {{ daily.cap }} per day{% endif %}</span>
       {% if daily.model %}<span>{{ daily.model }}</span>{% endif %}
       <span>Email check {{ {'on': 'on', 'off': 'off'}.get(mail_check.state, 'not set up') }}</span>
     </div>
@@ -97,7 +98,7 @@
                 onclick="document.getElementById('confirm-daily').showModal()" {{ 'disabled' if blocked }}>Run now</button>
         <dialog id="confirm-daily" aria-labelledby="confirm-title" aria-describedby="confirm-description">
           <h2 id="confirm-title">Start a Live run now?</h2>
-          <p id="confirm-description">JobApply will submit up to {{ daily.limit }} real application{{ 's' if daily.limit != 1 }} using {{ daily.model }}, within your 24-hour limit.</p>
+          <p id="confirm-description">JobApply will submit up to {{ daily.limit }} real application{{ 's' if daily.limit != 1 }} using {{ daily.model }}, within your daily limit.</p>
           <p class="note">{% if status.schedule_installed %}Your daily run stays set for {{ daily.time }}.{% else %}Automatic runs will stay off.{% endif %}</p>
           <div class="actions-row">
             <button type="button" class="btn secondary" autofocus onclick="this.closest('dialog').close()">Cancel</button>
@@ -183,18 +184,26 @@
     <form method="post" action="{{ url_for('power_keep_awake') }}" id="keep-awake-form">
       <input type="hidden" name="turn" value="{{ 'off' if keep_awake.on else 'on' }}">
       <label class="switch" title="{{ 'On — click to turn off' if keep_awake.on else 'Off — click to turn on' }}">
-        <input type="checkbox" aria-label="Keep this Mac awake for the daily run" {{ 'checked' if keep_awake.on }} {{ 'disabled' if keep_awake_locked else '' }} onchange="document.getElementById('keep-awake-form').submit()">
+        <input type="checkbox" aria-label="Wake this Mac before the daily run" {{ 'checked' if keep_awake.on }} {{ 'disabled' if keep_awake_locked else '' }} onchange="document.getElementById('keep-awake-form').submit()">
         <span class="slider"></span>
       </label>
     </form>
     <span class="keep-onoff">{{ 'Yes' if keep_awake.on else 'No' }}</span>
     <div class="keep-label">
-      <strong>Keep this Mac awake for the daily run</strong>
+      <strong id="wake">Wake this Mac before the daily run</strong>
       {% if keep_awake_locked %}<span class="note">Set up your schedule first.</span>{% endif %}
+      {% if wake_mismatch %}
+      <span class="note">Your Mac wakes at {{ keep_awake.time }}, but the run is at {{ daily.time }}.</span>
+      <form method="post" action="{{ url_for('power_keep_awake') }}">
+        <input type="hidden" name="turn" value="on">
+        <button type="submit" class="btn small secondary">Change the wake time</button>
+      </form>
+      <span class="note">This replaces your Mac&rsquo;s current daily wake time. macOS asks for your password.</span>
+      {% endif %}
     </div>
   </div>
   {% if keep_awake_result and not keep_awake_result.ok %}
-    {# ERRORS-001: ONE plain sentence ("The Mac could not be kept awake. …"); the
+    {# ERRORS-001: ONE plain sentence ("The wake time could not be changed. …"); the
        raw pmset/osascript output only in the closed Details block. #}
     <div class="banner bad" style="margin:12px 0 0;">
       <span class="banner-line">{{ keep_awake_result.message }}</span>
