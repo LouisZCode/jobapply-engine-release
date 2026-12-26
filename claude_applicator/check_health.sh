@@ -112,7 +112,7 @@ if sweep_stale:
 jobs = (("apply", apply), ("sweep", sweep)) if mail_on else (("apply", apply),)
 for job_name, entry in jobs:
     rc = entry.get("last_rc")
-    if rc not in (None, 0):
+    if rc not in (None, 0, 74):   # 74: the user pressed Stop, nothing is broken
         alerts.append("{} last_rc={}".format(job_name, rc))
 
 # RESULT-001: rc 0 is not a result. Only for a round that ended cleanly; the rest is above.

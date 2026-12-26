@@ -81,7 +81,7 @@ import threading
 import time
 import unicodedata
 
-from . import actions, activity, cv_data, cv_sync, friendly, llm, paths, profile_io, state, usage
+from . import actions, activity, cv_data, cv_sync, friendly, live, llm, paths, profile_io, state, usage
 
 # Only valid within this process — reset on every server restart. status()/is_running()
 # never trust this alone; they fall back to the persisted pid when it's empty.
@@ -788,7 +788,9 @@ def status():
             elapsed_now = time.time() - job.get("started_at", time.time())
             if proc is not None:
                 rc = proc.poll()
-                if rc is not None:
+                if rc == STOPPED_RC and name in RUN_JOBS:
+                    job = _finish(job, "stopped", False, "stopped")
+                elif rc is not None:
                     job = _finish(job, "done", rc == 0, "finished", elapsed_s=round(elapsed_now, 1))
                 elif job.get("timeout_s") and elapsed_now > job["timeout_s"]:
                     _kill_group(proc.pid)
@@ -876,6 +878,8 @@ def status():
         if stem.lower().endswith(".pdf"):
             stem = stem[:-4]
         label = "Reading {} with {}\u2026".format(stem, _ai_badge_name(job.get("brain")))
+    elif running and name in RUN_JOBS and live.control()["stopping"]:
+        label = STOPPING
     elif name == "cv_sync":
         label = "Syncing your profile with {}\u2026".format(
             _ai_badge_name(job.get("brain")))
@@ -950,6 +954,12 @@ def _kill_group(pid, hard=False):
         pass
 
 
+# The jobs that run the engine's own wrappers, and its exit code for "the user stopped it".
+RUN_JOBS = ("daily_run", "test_run", "single_apply", "approved_submit")
+STOPPED_RC = 74
+STOPPING = "Stopping. If an application is being sent right now, that one is finished first."
+
+
 def stop():
     """Ends the running job, if any — the Stop button. Returns (ok, message). Resolves the
     job through status() FIRST: a job whose process already exited (but that nobody has
@@ -965,6 +975,12 @@ def stop():
         _finish(job, "stopped", False, "stopped")
         return True, "Stopped."
     pid = job.get("pid")
+    # STOP-001: a run that applies to jobs is asked, never killed: it may be sending right
+    # now. Before it holds the lock it has done nothing yet, so the signal below is safe.
+    if job.get("name") in RUN_JOBS and pid and live.lock_group() == pid:
+        run = live.control()["run"]
+        if run and live.request_stop(run):
+            return True, STOPPING
     proc = _HANDLE.get("proc") if _HANDLE.get("name") == job.get("name") else None
     # Last look before signalling anything: if the process exited on its own in the
     # meantime, let status() record its real exit code instead of calling it "stopped".
@@ -2124,10 +2140,10 @@ def start_single_apply_job(url, origin="home", title="", company="", mode=""):
                          {"url": url, "origin": origin, "title": title, "company": company})
 
 
-def start_approved_submit_job(job_id, origin="ready", title="", company=""):
+def start_approved_submit_job(job_id, version, origin="ready", title="", company=""):
     """Send one prepared application the user approved (live whatever MODE says)."""
     canned = {"kind": "approved", "url": "", "job_id": job_id, "outcome": "applied"}
-    return _start_single("approved_submit", ["--approved", job_id], canned,
+    return _start_single("approved_submit", ["--approved", job_id, version], canned,
                          {"job_id": job_id, "origin": origin, "title": title,
                           "company": company})
 

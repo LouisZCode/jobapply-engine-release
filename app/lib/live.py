@@ -150,6 +150,52 @@ def round_busy():
     return True
 
 
+def _lock_line(name):
+    path = os.path.join(paths.DATA_ROOT or paths.ENGINE_DIR, "output", ".apply.lock", name)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.readline().strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def control():
+    """STOP-001: {"run": id, "stopping": bool} of the run that is working now, whoever
+    started it. "" = nothing to stop. It lives in the run's own lock, so it survives an app
+    restart and can never point at another user's or a later run."""
+    run = _lock_line("run") if round_busy() else ""
+    return {"run": run, "stopping": bool(run) and _lock_line("stop") == run}
+
+
+def request_stop(run):
+    """Ask exactly this run to stop. The run does it itself (worker_lib.sh): no further
+    Submit starts, one that was already pressed may still be confirmed. False = that run is
+    not working any more."""
+    now = control()
+    if not run or now["run"] != run:
+        return False
+    if now["stopping"]:
+        return True
+    lock = os.path.join(paths.DATA_ROOT or paths.ENGINE_DIR, "output", ".apply.lock")
+    tmp = os.path.join(lock, "stop.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(run + "\n")
+        os.replace(tmp, os.path.join(lock, "stop"))
+    except OSError:          # the run ended this moment and took its lock with it
+        return False
+    return True
+
+
+def lock_group():
+    """The process group of the working run, or None."""
+    pid = _lock_pid(paths.DATA_ROOT or paths.ENGINE_DIR)
+    try:
+        return os.getpgid(pid) if pid and pid > 0 else None
+    except OSError:
+        return None
+
+
 def _last_line_is_end(path, size):
     """True when the file's last line is the feed's own 'live feed ended' sign-off."""
     window = min(4096, size)

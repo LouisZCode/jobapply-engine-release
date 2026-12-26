@@ -1,0 +1,23 @@
+{# DRAFT-001: Submit was pressed, no confirmation was seen. Never sent again by itself. #}
+{% if unconfirmed %}
+<section class="card" id="check-submission" aria-labelledby="check-submission-title">
+  <h2 id="check-submission-title">Check submission</h2>
+  <p class="note">Submit was pressed, but we saw no confirmation. Look for an email from the company, or open the job. JobApply will not send it again by itself.</p>
+  {% for row in unconfirmed %}
+    <div class="check-row">
+      <p><strong>{{ row.title or 'Job without a title' }}</strong>{% if row.company %} at {{ row.company }}{% endif %} <span class="note">{{ row.when }}</span></p>
+      <div class="actions-row">
+        {% if row.link %}<a href="{{ row.link }}" target="_blank" rel="noopener noreferrer">Open the job</a>{% endif %}
+        <form method="post" action="{{ url_for('ready_confirm') }}">
+          <input type="hidden" name="job_id" value="{{ row.job_id }}">
+          <button type="submit" class="btn small secondary">It was sent</button>
+        </form>
+        <form method="post" action="{{ url_for('ready_not_sent') }}">
+          <input type="hidden" name="job_id" value="{{ row.job_id }}">
+          <button type="submit" class="btn small ghost">It was not sent</button>
+        </form>
+      </div>
+    </div>
+  {% endfor %}
+</section>
+{% endif %}

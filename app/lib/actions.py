@@ -940,6 +940,16 @@ def run_config_has(mapping):
                for k, v in mapping.items())
 
 
+def run_config_mode():
+    """MODE as the run itself reads it, or ''."""
+    try:
+        with open(paths.RUN_CONFIG, encoding="utf-8") as fh:
+            found = re.findall(r"^MODE:[ \t]*([^#\s]*)", fh.read(), re.M)
+    except (OSError, UnicodeError):
+        return ""
+    return found[0] if len(found) == 1 else ""
+
+
 def update_run_config(mode, max_applies):
     """Rewrites ONLY the MODE and MAX_APPLIES_PER_RUN keys in run_config.txt, preserving
     every other line byte-for-byte (comments, other knobs, ordering)."""

@@ -6,6 +6,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 
 from . import llm, paths, profile_io
 
@@ -78,3 +79,49 @@ def summary(st, run_time, brain):
                            (st.get("job") or {}).get("started_at")]).encode()
     result["token"] = hmac.digest(_SIGNING_KEY, snapshot, "sha256").hex()
     return result
+
+
+def live_approval(run_time, limit, installed):
+    """LIVE-CONFIRM (HANDOFF-001 R4): {"facts": [(label, text)], "token"} — what turning on Live
+    means with exactly these settings. The token covers all of it, so a changed profile, CV,
+    time or limit needs a new look."""
+    profile = profile_io.load_profile() or {}
+    who = profile.get("identity") or {}
+    emails = list(dict.fromkeys(str(who[k]).strip() for k in ("email", "email_external") if who.get(k)))
+    job_search = profile.get("job_search") or {}
+    cvs = [profile.get("resume_file")] + [
+        entry.get("resume") for key in ("search_queries", "cv_by_title")
+        for entry in (job_search.get(key) or []) if isinstance(entry, dict)]
+    cvs = list(dict.fromkeys(os.path.basename(str(cv)) for cv in cvs if cv))
+    try:
+        searches = _searches()
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError, AttributeError):
+        searches = None
+    try:
+        with open(paths.RUN_CONFIG, encoding="utf-8") as fh:
+            config = fh.read()
+    except (OSError, UnicodeError):
+        config = ""
+    cap = re.search(r"^DAILY_APPLY_CAP:[ \t]*(\d+)", config, re.M)
+    now = time.strftime("%H:%M")
+    facts = [
+        ("Applies as", " · ".join([str(who.get("full_name") or "").strip()] + emails).strip(" ·")
+         or "Not in your profile yet"),
+        ("CV", ", ".join(cvs) or "None chosen yet"),
+        ("Searches", "Could not be read. Check them in your profile." if searches is None else
+         "; ".join(searches[:3]) + (" and {} more".format(len(searches) - 3)
+                                              if len(searches) > 3 else "")
+         if searches else "None switched on"),
+        ("Limit", "Up to {} per run".format(limit)
+         + (", {} per day".format(cap.group(1)) if cap else "")),
+        ("Next run", "{} at {}, then every day".format("Today" if run_time > now else "Tomorrow", run_time)
+         if installed else "Only when you press Run now. The daily run is off."),
+    ]
+    covered = json.dumps([config, run_time, limit, bool(installed), cvs, emails, searches])
+    return {"facts": facts,
+            "token": hmac.digest(_SIGNING_KEY, b"live" + covered.encode(), "sha256").hex()}
+
+
+def live_approved(token, approval):
+    return (isinstance(token, str) and token.isascii()
+            and hmac.compare_digest(token, approval["token"]))

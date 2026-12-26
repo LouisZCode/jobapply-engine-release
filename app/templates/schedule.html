@@ -1,4 +1,5 @@
 {% extends "layout.html" %}
+{% import "_live_confirm.html" as live_bits %}
 {% block title %}Schedule — Job Apply{% endblock %}
 {% block main_class %} content-broad{% endblock %}
 {% block content %}
@@ -56,7 +57,22 @@
       <span class="home-check todo" aria-hidden="true"></span>
       <span class="sched-status-text">Daily run is off</span>
       <form method="post" action="{{ url_for('schedule_activate') }}">
+        {% if activate_live %}
+        <input type="hidden" name="live_token" value="{{ activate_live.token }}">
+        <button type="button" class="btn" aria-haspopup="dialog" {{ 'disabled' if not can_activate }}
+                onclick="document.getElementById('confirm-activate').showModal()">Activate</button>
+        <dialog id="confirm-activate" class="confirm-dialog" aria-labelledby="confirm-activate-title">
+          <h2 id="confirm-activate-title">Send real applications every day?</h2>
+          <p>Mode is Live. Every run sends applications without asking you again.</p>
+          {{ live_bits.facts(activate_live) }}
+          <div class="actions-row">
+            <button type="button" class="btn secondary" autofocus onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="btn" {{ 'disabled' if not can_activate }}>Turn on daily Live runs</button>
+          </div>
+        </dialog>
+        {% else %}
         <button type="submit" class="btn" {{ 'disabled' if not can_activate }}>Activate</button>
+        {% endif %}
       </form>
     </div>
     {% if not can_activate %}
@@ -78,7 +94,17 @@
   {% if settings_errors %}
     <div class="banner bad"><ul>{% for e in settings_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
   {% endif %}
-  <p class="note">Every change saves itself.</p>
+  {% if live_confirm %}
+  {# No JavaScript: the same question as the dialog below, on the page. #}
+  <form method="post" action="{{ url_for('schedule_settings') }}" class="banner warn">
+    <strong>Turn on Live? Every run sends real applications without asking you again.</strong>
+    {{ live_bits.facts(live_confirm) }}
+    {% for name, value in live_confirm.fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <input type="hidden" name="live_token" value="{{ live_confirm.token }}">
+    <div class="actions-row"><a class="btn secondary" href="{{ url_for('schedule_page') }}">Cancel</a> <button type="submit" class="btn">Turn on Live</button></div>
+  </form>
+  {% endif %}
+  <p class="note">Every change saves itself. Live asks you first.</p>
   <form method="post" action="{{ url_for('schedule_settings') }}" id="schedule-settings">
     <div class="field">
       <label for="run-hour">Daily run time</label>
@@ -120,6 +146,16 @@
     </fieldset>
     <noscript><div class="actions-row"><button type="submit" class="btn secondary">Save</button></div></noscript>
   </form>
+  <dialog id="confirm-live" class="confirm-dialog" aria-labelledby="confirm-live-title">
+    <h2 id="confirm-live-title">Turn on Live?</h2>
+    <p>Every run sends real applications without asking you again.</p>
+    <dl class="live-facts" id="confirm-live-facts"></dl>
+    <p class="note" id="confirm-live-changed" hidden>Something changed. Look at the settings again.</p>
+    <div class="actions-row">
+      <button type="button" class="btn secondary" id="confirm-live-no" autofocus>Cancel</button>
+      <button type="button" class="btn" id="confirm-live-yes">Turn on Live</button>
+    </div>
+  </dialog>
 </div>
 </div><!-- /card-grid (status · settings) -->
 
@@ -305,19 +341,59 @@
     });
   }
 
-  function save(field) {
+  // LIVE-CONFIRM: nothing is saved yet. Cancel, Escape and closing all keep the old mode.
+  var dialog = document.getElementById('confirm-live');
+  var question = null;
+  function ask(d) {
+    var list = document.getElementById('confirm-live-facts');
+    while (list.firstChild) { list.removeChild(list.firstChild); }
+    d.confirm.facts.forEach(function (fact) {
+      var row = document.createElement('div');
+      ['dt', 'dd'].forEach(function (tag, i) {
+        var el = document.createElement(tag);
+        el.textContent = fact[i];
+        row.appendChild(el);
+      });
+      list.appendChild(row);
+    });
+    document.getElementById('confirm-live-changed').hidden = !d.errors.length;
+    question = d;
+    dialog.showModal();
+    document.getElementById('confirm-live-no').focus();
+  }
+  dialog.addEventListener('close', function () {
+    if (question) { show(question.effective); question = null; }
+  });
+  document.getElementById('confirm-live-no').addEventListener('click', function () { dialog.close(); });
+  document.getElementById('confirm-live-yes').addEventListener('click', function () {
+    if (!question) { return; }
+    var token = question.confirm.token;
+    question = null;
+    dialog.close();
+    save('mode', token);
+  });
+
+  function save(field, token) {
     var note = document.getElementById(NOTES[field] || '');
     if (busy) { pending = field; return; }
     busy = true;
     if (note) { note.textContent = 'Saving…'; }
+    var body = new FormData(form);
+    if (token) { body.append('live_token', token); }
     fetch(form.action, {
       method: 'POST',
-      body: new FormData(form),
+      body: body,
       credentials: 'same-origin',
       headers: { 'Accept': 'application/json' }
     }).then(function (r) { return r.json(); })
       .then(function (d) {
         busy = false;
+        if (d.confirm) {
+          if (note) { note.textContent = ''; }
+          if (pending) { var after = pending; pending = null; show({ mode: d.effective.mode }); save(after); return; }
+          ask(d);
+          return;
+        }
         if (note) {
           note.textContent = !d.ok ? (d.errors && d.errors.length ? d.errors[0] : 'Not saved.')
             : (d.wake ? 'Saved. Your Mac still wakes for the old time. Change it on Home.' : 'Saved');

@@ -26,6 +26,8 @@ CODES = {
                  "it asks for a language that is not on your list"),
     "no_answer": ("needed an answer you have not given",
                   "the form asked something you have not answered yet"),
+    "needs_review": ("waiting for you to check an answer",
+                     "the form asked something you have not checked yet"),
     "letter_review": ("waiting for you to check a letter",
                       "a cover letter is waiting for you to check"),
     "account_required": ("needed an account on another site",
@@ -61,6 +63,7 @@ RUN = {
     "browser_tool": "The browser stopped responding.",
     "click_failed": "Clicks on the page stopped working.",
     "cv_not_ready": "Your CV was not ready. Check your CVs under Profile.",
+    "user_stop": "",
     "time_limit": "It reached its time limit.",
     "crashed": "It ended unexpectedly.",
     "error": "It did not finish cleanly.",
@@ -78,6 +81,8 @@ EXIT = {
     71: "the time limit was reached",
     72: "you are signed out of LinkedIn. Sign in under Connections",
     73: "there is no prepared application for this job any more",
+    74: "you stopped it",
+    75: "the application changed after you approved it. Check it again",
 }
 
 

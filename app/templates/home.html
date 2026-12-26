@@ -13,6 +13,21 @@
   </div>
 {% endif %}
 
+{# STOP-001: one Stop for the run that works now, also a scheduled one. A run started here
+   has the same Stop in its own panel. #}
+{% if run_control.run and not job_status.running %}
+<section class="card" id="run-control" aria-labelledby="run-control-title">
+  <div class="card-head">
+    <h2 id="run-control-title">{{ 'Stopping…' if run_control.stopping else 'A run is working now' }}</h2>
+    <form method="post" action="{{ url_for('run_stop') }}">
+      <input type="hidden" name="run" value="{{ run_control.run }}">
+      <button type="submit" class="btn small secondary" {{ 'disabled' if run_control.stopping }}>Stop this run</button>
+    </form>
+  </div>
+  <p class="note">{% if run_control.stopping %}If an application is being sent right now, that one is finished first. Nothing new starts.{% else %}Stopping keeps what was already sent.{% endif %}{% if status.schedule_installed %} The next daily run stays on: every day at {{ daily.time }}. <a href="{{ url_for('schedule_page') }}">Turn off daily runs</a>{% endif %}</p>
+</section>
+{% endif %}
+
 {% include "_model_suggestion.html" %}
 
 {# ANY-USER-001 C7: with setup done, what happened and what waits comes first; while

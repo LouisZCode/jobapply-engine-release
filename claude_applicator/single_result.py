@@ -22,7 +22,7 @@ import sys
 
 CODES = ("already_applied", "duplicate_posting", "blocklist", "cooldown", "active_pipeline",
          "ghost", "title_excluded", "role_mismatch", "level", "location", "language",
-         "no_answer", "letter_review", "account_required", "captcha", "unreadable", "closed",
+         "no_answer", "needs_review", "letter_review", "account_required", "captcha", "unreadable", "closed",
          "submit_failed", "other")
 
 # run-log marker -> code (CLAUDE.template.md)
@@ -50,6 +50,7 @@ WORDS = {
     "ghost": "the company never answered your earlier applications",
     "language": "the job asks for a language that is not on your list",
     "no_answer": "the form asked a question that has no saved answer",
+    "needs_review": "the form asked something you have not checked yet",
     "letter_review": "a cover letter is waiting for your review",
     "account_required": "the site asks you to create an account or sign in",
     "captcha": "the site asked for a human check",
@@ -69,6 +70,8 @@ RC_REASONS = {
     71: "the time limit was reached",
     72: "LinkedIn is signed out",
     73: "there is no prepared application for this job",
+    74: "you stopped it",
+    75: "the application changed after you approved it",
 }
 
 _APPLY_END = re.compile(
@@ -160,7 +163,7 @@ def abandoned_code(note):
     return "other"
 
 
-def derive(kind, rc, launched, row, since, ends, skip, red, stop_reason, summary):
+def derive(kind, rc, launched, row, since, ends, skip, red, stop_reason, summary, round_id=""):
     """(outcome, code, reason)."""
     fallback = stop_reason or RC_REASONS.get(rc) or ""
     if not launched:
@@ -181,6 +184,14 @@ def derive(kind, rc, launched, row, since, ends, skip, red, stop_reason, summary
     if "applied" in ends:
         return ("applied", "", "the AI reported it sent, but it is not recorded — check by "
                                "hand before sending again")
+    if kind == "approved" and status == "prepared" and round_id and (
+            (row.get("notes") or "").endswith("({})".format(round_id))):
+        return "skipped", "needs_review", WORDS["needs_review"]
+    if status == "pending":   # left by an earlier run: still nobody knows whether it was sent
+        return ("failed", "submit_failed",
+                "an earlier application to this job is not confirmed — check by hand")
+    if rc == 74:
+        return "skipped", "other", RC_REASONS[74]
     if "submit_failed" in ends:
         return "failed", "submit_failed", WORDS["submit_failed"]
     if "abandoned" in ends:
@@ -230,7 +241,7 @@ def build(args):
         if row and not job_id:
             job_id = row["job_id"]
     outcome, code, reason = derive(args.kind, args.rc, args.launched, row, args.since,
-                                   ends, skip, red, args.reason, summary)
+                                   ends, skip, red, args.reason, summary, args.ts)
     if code and code not in CODES:
         code = "other"
     return {"ts": args.ts, "kind": args.kind, "url": args.url, "job_id": job_id, "rc": args.rc,

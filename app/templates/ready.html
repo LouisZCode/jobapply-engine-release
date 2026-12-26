@@ -28,26 +28,42 @@
   </div>
 {% endif %}
 
+{% include "_check_submission.html" %}
+
 {% if not jobs %}
   <div class="card">
     <p class="empty-title">Nothing is waiting for you.</p>
     <p class="note">When an application is filled in but not sent, it shows here. You check it, then send it.</p>
   </div>
 {% else %}
-  <p class="note">“Submit for me” fills in the form again and sends it. If the site asks something new, it stops and nothing is sent.</p>
+  <p class="note">“Submit for me” fills in the form again and sends exactly what you see here. If the site asks something new, it stops, nothing is sent, and the question shows here.</p>
   {% for job in jobs %}
     <article class="card job-entry">
       <h2>{{ job.title or 'Job without a title' }}</h2>
       <p class="job-facts">{{ [job.company, job.location]|select|join(' · ') }}</p>
       {% if job.when %}<p class="note">Prepared {{ job.when }}</p>{% endif %}
       {% if job.why %}<p><strong>Why it fits:</strong> {{ job.why }}</p>{% endif %}
-      {% if job.cv %}<p class="note">CV used: {{ job.cv }}</p>{% endif %}
+      {% if job.asks %}<div class="banner warn"><span class="banner-line">Not sent yet: the form asked something new. Check the marked answers.</span></div>{% endif %}
+      {% if job.cv %}<p class="note">CV: {% if job.cv_open %}<a href="{{ url_for('profile_cv_file') }}?name={{ job.cv | urlencode }}" target="_blank" rel="noopener">{{ job.cv }}</a>{% else %}{{ job.cv }}{% endif %}</p>{% endif %}
+      {% for name in job.letters %}<p class="note">Letter: <a href="{{ url_for('ready_letter') }}?job_id={{ job.job_id | urlencode }}&amp;name={{ name | urlencode }}" target="_blank" rel="noopener">{{ name }}</a></p>{% endfor %}
       {% if job.link %}<p><a href="{{ job.link }}" target="_blank" rel="noopener noreferrer">Open the job</a></p>{% endif %}
-      <details class="job-more">
-        <summary>Answers given</summary>
+      <details class="job-more" {{ 'open' if job.asks }}>
+        <summary>Answers{% if job.answers %} ({{ job.answers|length }}){% endif %}</summary>
         {% if job.answers %}
           <dl class="answers">
-            {% for question, answer in job.answers %}<dt>{{ question }}</dt><dd>{{ answer }}</dd>{% endfor %}
+            {% for item in job.answers %}
+              <dt>{{ item.q }}{% if item.new %} <strong class="answer-new">New</strong>{% endif %}</dt>
+              <dd>{% if item.a %}{{ item.a }} <span class="answer-from">{{ item['from'] }}</span>{% elif not item.new %}<span class="note">No answer saved</span>{% endif %}
+              {% if item.new %}
+                <form method="post" action="{{ url_for('ready_answer') }}" class="answer-form">
+                  <input type="hidden" name="job_id" value="{{ job.job_id }}">
+                  <input type="hidden" name="question" value="{{ item.q }}">
+                  <input type="hidden" name="number" value="{{ loop.index0 }}">
+                  <input type="text" name="answer" value="{{ item.a }}" maxlength="2000" required aria-label="Your answer: {{ item.q }}" placeholder="Your answer">
+                  <button type="submit" class="btn small secondary">Save answer</button>
+                </form>
+              {% endif %}</dd>
+            {% endfor %}
           </dl>
         {% else %}
           <p class="note">The form asked no extra questions.</p>
@@ -59,12 +75,14 @@
           <p class="job-description">{{ job.job_description }}</p>
         </details>
       {% endif %}
+      {% set stopped_by = blocked or job.block %}
       <div class="actions-row">
         <form method="post" action="{{ url_for('ready_submit') }}">
           <input type="hidden" name="job_id" value="{{ job.job_id }}">
-          <button type="button" class="btn" aria-haspopup="dialog" {{ 'disabled' if blocked }}
+          <input type="hidden" name="version" value="{{ job.version }}">
+          <button type="button" class="btn" aria-haspopup="dialog" {{ 'disabled' if stopped_by }}
                   onclick="document.getElementById('confirm-{{ loop.index }}').showModal()">Submit for me</button>
-          {{ bits.confirm('confirm-%d' % loop.index, 'Send this application?', 'A real application will be sent to %s. It takes some minutes. One application at a time.' % (job.company or 'this company'), 'Send application', blocked) }}
+          {{ bits.confirm('confirm-%d' % loop.index, 'Send this application?', 'A real application will be sent to %s, with %s and the answers shown here. It takes some minutes. One application at a time.' % (job.company or 'this company', job.cv or 'your CV'), 'Send application', stopped_by) }}
         </form>
         <form method="post" action="{{ url_for('ready_sent') }}">
           <input type="hidden" name="job_id" value="{{ job.job_id }}">
@@ -75,7 +93,7 @@
           <button type="submit" class="btn ghost">Discard</button>
         </form>
       </div>
-      {% if blocked %}<p class="note">{{ blocked }}</p>{% endif %}
+      {% if stopped_by %}<p class="note">{{ stopped_by }}</p>{% endif %}
     </article>
   {% endfor %}
 {% endif %}

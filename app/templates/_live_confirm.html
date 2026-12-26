@@ -1,0 +1,7 @@
+{# LIVE-CONFIRM: what turning on Live means, shown before anything is saved.
+   facts(approval) = the list; the dialog itself is in schedule.html. #}
+{% macro facts(approval) %}
+<dl class="live-facts">
+  {% for label, text in approval.facts if approval %}<div><dt>{{ label }}</dt><dd>{{ text }}</dd></div>{% endfor %}
+</dl>
+{% endmacro %}

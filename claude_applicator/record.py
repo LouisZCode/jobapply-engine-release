@@ -11,7 +11,7 @@ SQL is parameterised. Timestamps are stamped here (UTC 'YYYY-MM-DD HH:MM:SS', th
 format the daily-cap query string-compares against); `worker`/`model` are stamped from
 the JOBAPPLY_WORKER / JOBAPPLY_WORKER_MODEL environment the launching wrapper exports.
 
-The three commands, in plain words:
+The commands, in plain words:
   pending   Live mode, right BEFORE the final Submit click (program step 4.7): writes
             ONE row with status='pending' (notes='pending submit', applied_at /
             outcome / outcome_at NULL). If the submit then fails, this row is left for
@@ -39,8 +39,15 @@ APPROVED JOB (ANY-USER-001 C4): when the wrapper (apply_one.sh --approved) expor
 JOBAPPLY_APPROVED_JOB=<job_id>, `pending` for EXACTLY that job may move its `prepared` row
 to `pending` (notes 'pending submit (approved)'). url, title, company, location,
 first_seen and the job description stay as the user reviewed them; extra_questions is
-replaced only by newly given answers. Only the duplicate rule for that one row is waived —
-every other rule and limit binds.
+what was really answered. Only the duplicate rule for that one row is waived — every other
+rule and limit binds. The approval covers ONE version of the draft (draft_review.py): a
+changed CV, letter or answer, or a question the user has not seen, writes no pending row.
+It prints `REVIEW NEEDED: …`, exits 3, and new answers go into the draft for the user.
+  review    approved job only: the form asks something the draft does not have. Saves the
+            question (and the profile's answer, or nothing) in the draft; nothing is sent.
+
+STOP (STOP-001): once the user pressed Stop for this run, `pending` prints `STOP REQUESTED: …`
+and exits 3, so no further Submit starts.
 
 LIMITS (CAP-001): `pending` and `prepared` — never `applied` — also refuse once the
 count of today (since local midnight) reached DAILY_APPLY_CAP (run_config.txt) or, when the wrapper
@@ -60,12 +67,20 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
+try:
+    import draft_review
+except ImportError:   # an approved job is then refused (send_approved); the rest works as before
+    draft_review = None
+
 UTC_FMT = "%Y-%m-%d %H:%M:%S"
 
 PENDING_NOTES = "pending submit"
 APPROVED_NOTES = "pending submit (approved)"   # reconcile_pending.py reads this marker
 PREPARED_NOTES = "prepared, submit-ready (awaiting human submit)"
 CLEAN_NOTES = "clean submission"
+REVIEW_LINE = ("REVIEW NEEDED: {}. Do NOT click Submit. Unless this line tells you to run the command "
+               "again: close the form without sending, write 'APPLY END: job_id=<job_id> | "
+               "abandoned: new question' and wrap up.")
 
 # The columns record.py writes, in INSERT order — the row dict is keyed by these.
 COLUMNS = ("job_id", "url", "title", "company", "location", "posted_at", "first_seen",
@@ -136,6 +151,68 @@ def approved_row(db_path, job_id):
         conn.close()
 
 
+def stop_requested():
+    """True when the user asked to stop THIS run (worker_lib.sh, STOP-001)."""
+    run = os.environ.get("JOBAPPLY_ROUND_ID") or ""
+    try:
+        with open(os.path.join(data_root(), "output", ".apply.lock", "stop"), encoding="utf-8") as fh:
+            return bool(run) and fh.readline().strip() == run
+    except (OSError, UnicodeError):
+        return False
+
+
+def back_to_review(db_path, job_id, answers, why):
+    """The draft goes back to the user with what the form asks now. Nothing is sent."""
+    conn = sqlite3.connect(db_path)
+    try:
+        changed = conn.execute(
+            "UPDATE applications SET extra_questions=?, notes=? "
+            "WHERE job_id=? AND status='prepared'",
+            (answers, "{} ({})".format(draft_review.REVIEW_NOTES,
+                                       os.environ.get("JOBAPPLY_ROUND_ID") or ""), job_id)).rowcount
+        conn.commit()
+    except sqlite3.Error as exc:
+        print("record: ERROR writing {} ({})".format(db_path, exc))
+        return 1
+    finally:
+        conn.close()
+    if changed != 1:
+        print("record: {} is no longer prepared — nothing written".format(job_id))
+        return 3
+    print(REVIEW_LINE.format(why))
+    return 3
+
+
+def approval_refusal(saved, args):
+    """Why the approval does not cover what is about to be sent, or ''."""
+    if draft_review is None:
+        return "the approved version cannot be checked"
+    approved = os.environ.get("JOBAPPLY_APPROVED_VERSION") or ""
+    if not approved or draft_review.version(data_root(), saved, uploaded=True) != approved:
+        return "the application changed after it was approved"
+    if os.path.basename(args.cv_file or "") != draft_review.cv_name(saved):
+        return "another CV was used than the approved one"
+    if args.extra_questions is None:
+        return ("--extra-questions is missing: pass every question the form asked, with its "
+                "answer ('none asked' when it asked none), then run this command again")
+    return ""
+
+
+def review(args):
+    """`record.py review`: the approved form asks something the user has not seen."""
+    db_path = resolve_db()
+    saved = approved_row(db_path, args.job_id) if os.path.exists(db_path) else None
+    if saved is None or draft_review is None:
+        print("record: review is only for the approved prepared job — nothing written")
+        return 3
+    merged, unseen = draft_review.compare(saved["extra_questions"], args.extra_questions)
+    if not unseen:
+        print("record: nothing new — every question has its approved answer. Use those answers.")
+        return 4
+    code = back_to_review(db_path, args.job_id, merged, "new or changed: " + "; ".join(unseen))
+    return 0 if code == 3 else code
+
+
 def send_approved(db_path, saved, args):
     """prepared -> pending for the approved job: rules, limits, ONE UPDATE."""
     row = dict(saved)
@@ -146,9 +223,14 @@ def send_approved(db_path, saved, args):
         for message in denies:
             print(message)
         return 3
-    answers = saved["extra_questions"]
-    if (args.extra_questions or "").strip() not in ("", "none asked"):
-        answers = args.extra_questions
+    refusal = approval_refusal(saved, args)
+    if refusal:
+        print(REVIEW_LINE.format(refusal))
+        return 3
+    merged, unseen = draft_review.compare(saved["extra_questions"], args.extra_questions, sending=True)
+    if unseen:
+        return back_to_review(db_path, args.job_id, merged, "new or changed: " + "; ".join(unseen))
+    answers = draft_review.reviewed(saved["extra_questions"])
     conn = sqlite3.connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -199,6 +281,11 @@ def insert_row(args, status):
     except OSError as exc:
         print("record: could not read --jd-file {} ({})".format(args.jd_file, exc))
         return 1
+    if status == "pending" and stop_requested():
+        print("STOP REQUESTED: the user stopped this run. Do NOT click Submit. Close the form "
+              "without sending, write 'APPLY END: job_id={} | abandoned: stopped by the user' "
+              "and start nothing more.".format(args.job_id))
+        return 3
     if status == "pending":
         try:
             saved = approved_row(db_path, args.job_id)
@@ -319,6 +406,10 @@ def build_parser():
     add_row_arguments(prepared)
     applied = commands.add_parser("applied", help="live mode: finalise the pending row")
     applied.add_argument("--job-id", required=True, help="job id of the pending row")
+    again = commands.add_parser("review", help="approved job: the form asks something new")
+    again.add_argument("--job-id", required=True, help="the approved job id")
+    again.add_argument("--extra-questions", required=True,
+                       help="'Q? -> A | ...': every question so far; an unknown answer stays empty")
     applied.add_argument("--notes", default="",
                          help="final notes; default 'clean submission'")
     return parser
@@ -328,6 +419,8 @@ def main(argv=None):
     args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
     if args.cmd == "applied":
         return mark_applied(args)
+    if args.cmd == "review":
+        return review(args)
     return insert_row(args, "prepared" if args.cmd == "prepared" else "pending")
 
 

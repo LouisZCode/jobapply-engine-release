@@ -198,10 +198,18 @@ these differences for THAT ONE job_id:
   cap, round limit, blocklist, active pipeline, cooldown, ghost, account rule, red flags. A refusal
   from `record.py` means no click.
 - **Reuse the saved answers word for word.** They are what {{user_first_name}} reviewed: do not
-  rephrase them and do not call the writer for a new text. A field the profile answers is filled from
-  the profile as always. A NEW required question with neither a saved answer nor a profile answer →
-  do not guess: close the form without sending, log
-  `APPLY END: job_id=<job_id> | abandoned: new question`, wrap up (`SINGLE URL COMPLETE`) and stop.
+  rephrase them and do not call the writer for a new text. Tags at the end of an answer (`[writer]`,
+  `[you]`, `[new]`) are not part of it.
+- **Nothing unseen is sent.** Only name, email, phone and the CV are filled from the profile without a
+  saved answer. Any other REQUIRED question without a saved answer goes back to {{user_first_name}},
+  even when the profile knows the answer:
+  `python3 record.py review --job-id '<job_id>' --extra-questions '<every question so far, the new one
+  with the profile's answer or with nothing after the arrow>'`, then close the form without sending,
+  log `APPLY END: job_id=<job_id> | abandoned: new question`, wrap up (`SINGLE URL COMPLETE`) and stop.
+  Leave optional new questions empty and out of the list.
+- **`record.py pending` checks it again.** Always pass `--extra-questions` with every question the form
+  asked, each saved question in its saved wording. `REVIEW NEEDED` (exit 3) means no click: close the
+  form, log it as above and stop.
 - **Same CV, same letter.** Upload exactly the saved CV the prompt names (it wins over
   `cv_by_title` and the default). A required cover letter is the one already saved for this job
   under `output/cover_letters/`; none there → same as a new question.
@@ -801,6 +809,8 @@ and report to the user. Do **not** run the routine again until the user confirms
         `APPLY END: job_id=<job_id> | abandoned: limit reached`, then end as the message says (wrap-up
         with `QUERY #N COMPLETE`, or `SINGLE URL COMPLETE` in single-URL mode) and start no further
         application. The same line can come from `record.py prepared` in prepare mode — same handling.
+        **A `STOP REQUESTED` line** means {{user_first_name}} pressed Stop: do NOT click Submit, close
+        the form without sending, log what the line says, and end the session.
         Otherwise click the final Submit, confirm success, then finalise the row per step 4.8 — in the
         same turn, never later.
       - **`MODE=prepare`:** unchanged — no pending phase. STOP at the final Submit (a human sends
@@ -855,6 +865,7 @@ and report to the user. Do **not** run the routine again until the user confirms
       - **`--extra-questions` → `extra_questions`** → every employer screening question the form asked
         beyond the standard email/phone/resume, each with the answer you gave from the bank — e.g.
         `Years with Excel? -> 3 | Work authorization? -> authorized to work in <country/area>, no sponsorship needed`.
+        A letter you uploaded is listed too: `Cover letter -> <file name> [writer]`.
         Omit it when the application submitted cleanly with NO extra questions (record.py then
         writes exactly `none asked`).
       - **`--apply-email` → `apply_email`** → the exact address you used on THIS application: `identity.email`

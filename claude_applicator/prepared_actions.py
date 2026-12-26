@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """prepared_actions.py — what the USER does with a prepared application (ANY-USER-001 C4).
 
-    python3 prepared_actions.py sent|discard|restore --job-id X [--json]
+    python3 prepared_actions.py sent|discard|restore|confirm|not-sent --job-id X [--json]
+    python3 prepared_actions.py answer --job-id X --question Q --answer A [--json]
 
   sent     prepared  -> applied (the user submitted it by hand): applied_at = now,
            outcome baseline, notes 'sent by the user'
   discard  prepared  -> discarded (the row stays, so the job is never prepared again)
   restore  discarded -> prepared
+  confirm  pending   -> applied (Submit was pressed, no confirmation seen; the user found it):
+           applied_at = when Submit was pressed
+  not-sent pending   -> prepared (the user checked: it did not arrive). It never sends again
+           by itself; the user approves it again under Ready for you
+  answer   the user's own answer to one question of a prepared application ([you])
 
 App-side writer only. The job AI never runs it: with JOBAPPLY_ROLE=apply or
 JOBAPPLY_GUARD=1 in the environment it refuses (exit 3). The database is
@@ -24,6 +30,8 @@ from datetime import datetime, timezone
 
 UTC_FMT = "%Y-%m-%d %H:%M:%S"
 SENT_NOTES = "sent by the user"
+PREPARED_NOTES = "prepared, submit-ready (awaiting human submit)"   # as record.py writes it
+MAX_ANSWER = 2000
 
 # action -> (old status, new status, SQL). Every '?' before the job id takes `now`.
 ACTIONS = {
@@ -37,7 +45,37 @@ ACTIONS = {
     "restore": ("discarded", "prepared",
                 "UPDATE applications SET status='prepared', status_updated_at=? "
                 "WHERE job_id=? AND status='discarded'"),
+    "confirm": ("pending", "applied",
+                "UPDATE applications SET status='applied', applied_at=status_updated_at, "
+                "status_updated_at=?, outcome='no_response', outcome_at=?, "
+                "notes=COALESCE(notes,'') || ' | confirmed by the user' "
+                "WHERE job_id=? AND status='pending'"),
+    "not-sent": ("pending", "prepared",
+                 "UPDATE applications SET status='prepared', status_updated_at=?, "
+                 "applied_at=NULL, outcome='no_response', outcome_at=?, notes='"
+                 + PREPARED_NOTES + "' WHERE job_id=? AND status='pending'"),
 }
+
+
+def save_answer(conn, job_id, question, answer, number=-1):
+    """One answer of a prepared application, typed by the user. False = no such question.
+    `number` = its place in the list, because a form can ask the same thing twice."""
+    import draft_review
+    row = conn.execute("SELECT extra_questions FROM applications WHERE job_id=? AND "
+                       "status='prepared'", (job_id,)).fetchone()
+    pairs = draft_review.parse(row[0]) if row else []
+    # The two separators of the saved text cannot be part of an answer.
+    answer = " ".join(answer.replace("|", "/").replace("->", "to").split())[:MAX_ANSWER]
+    answer = draft_review.split_tags(answer)[0]
+    found = False
+    for i, (q, _old, tags) in enumerate(pairs):
+        if q == question and number in (-1, i) and answer:
+            pairs[i] = (q, answer, (tags - {"writer"}) | {"you"})
+            found = True
+    if found:
+        conn.execute("UPDATE applications SET extra_questions=? WHERE job_id=? AND "
+                     "status='prepared'", (draft_review.compose(pairs), job_id))
+    return found
 
 
 def finish(args, rc, message, status=None):
@@ -52,8 +90,11 @@ def finish(args, rc, message, status=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="prepared_actions.py",
                                      description="Finish a prepared application.")
-    parser.add_argument("action", choices=sorted(ACTIONS))
+    parser.add_argument("action", choices=sorted(ACTIONS) + ["answer"])
     parser.add_argument("--job-id", required=True)
+    parser.add_argument("--question", default="")
+    parser.add_argument("--answer", default="")
+    parser.add_argument("--number", type=int, default=-1)
     parser.add_argument("--json", action="store_true", help="print one JSON line")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
@@ -66,14 +107,17 @@ def main(argv=None):
     if not os.path.isfile(db_path):
         return finish(args, 1, "no database at {}".format(db_path))
 
-    old, new, sql = ACTIONS[args.action]
+    old, new, sql = ACTIONS.get(args.action, ("prepared", "prepared", ""))
     now = datetime.now(timezone.utc).strftime(UTC_FMT)
     values = [now] * (sql.count("?") - 1) + [args.job_id]
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         try:
             conn.execute("BEGIN IMMEDIATE")
-            changed = conn.execute(sql, values).rowcount
+            if args.action == "answer":
+                changed = int(save_answer(conn, args.job_id, args.question, args.answer, args.number))
+            else:
+                changed = conn.execute(sql, values).rowcount
             conn.commit()
         finally:
             conn.close()   # an uncommitted transaction is rolled back here

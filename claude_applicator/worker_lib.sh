@@ -1769,7 +1769,21 @@ text_worker() {
 #   tl_text / tl_words  "180 min" (or "3 s" for a test limit) / "3 hours"
 # Globals the wrapper reads: TL_HIT (the limit stopped or refused something, sticky),
 # TL_STOPPED (this tl_run was stopped or refused), TL_STEP_LABEL (the [label] of the stop line).
+#
+# STOP-001 (HANDOFF-001 R4) — "Stop this run". The user's request uses the same machinery:
+#   tl_stop_init <lock dir> <run id>   writes <lock dir>/run; from then on a file
+#                       <lock dir>/stop holding exactly this run id stops the run. Both live
+#                       in the lock, so a request can never reach a later run.
+#   tl_rc               the stop code: 74 = stopped by the user, 71 = the time limit
+#   tl_sleep <seconds>  a wait the user's stop (or the limit) ends early
+# record.py refuses a new `pending` row once a stop is asked for, so no further Submit
+# starts. An application whose pending row is already written may finish its confirmation
+# (at most JOBAPPLY_STOP_GRACE_SECONDS, default 120) before the AI is stopped.
 # ------------------------------------------------------------------------------
+TL_STOP_FILE=""
+TL_RUN_ID=""
+TL_USER_STOP=0
+TL_STOP_SEEN=""
 TL_HIT=0
 TL_STOPPED=0
 TL_STEP_LABEL="?"
@@ -1826,13 +1840,61 @@ tl_words() {
   fi
 }
 
+tl_stop_init() {
+  TL_RUN_ID="$2"
+  TL_STOP_FILE="$1/stop"
+  printf '%s\n' "$2" > "$1/run"
+}
+
+_tl_user_stop() {   # rc 0 = the user asked to stop THIS run (sticky)
+  (( TL_USER_STOP == 1 )) && return 0
+  [[ -n "$TL_STOP_FILE" && -f "$TL_STOP_FILE" ]] || return 1
+  local asked=""
+  read -r asked 2>/dev/null < "$TL_STOP_FILE" || true
+  [[ -n "$asked" && "$asked" == "$TL_RUN_ID" ]] || return 1
+  TL_USER_STOP=1
+  TL_STOP_SEEN=$SECONDS
+  return 0
+}
+
+tl_rc() { if (( TL_USER_STOP == 1 )); then printf 74; else printf 71; fi; }
+
+tl_sleep() {
+  local left="$1"
+  while (( left > 0 )); do
+    tl_reached && return 0
+    sleep 1
+    left=$(( left - 1 ))
+  done
+}
+
+# rc 0 = keep the AI running a little longer: the stop is brand new (a record.py call that
+# passed its own check may still be writing), or a Submit is waiting for its confirmation.
+# A database that cannot be read counts as "a Submit may be open".
+_tl_submit_open() {
+  (( TL_USER_STOP == 1 )) || return 1
+  local waited=$(( SECONDS - TL_STOP_SEEN )) grace="${JOBAPPLY_STOP_GRACE_SECONDS:-120}" n
+  _tl_is_count "$grace" || grace=120
+  (( waited < grace && SECONDS < TL_DEADLINE )) || return 1
+  (( waited < 2 )) && return 0
+  [[ -n "${JOBAPPLY_ROUND_START:-}" ]] || return 1   # no application work yet
+  n="$(sqlite3 -readonly "${JOBAPPLY_DATA:-$WORKER_LIB_DIR}/applications.db" \
+       "SELECT COUNT(*) FROM applications WHERE status='pending' AND status_updated_at >= '$JOBAPPLY_ROUND_START';" 2>/dev/null)" || return 0
+  [[ "$n" != "0" ]]
+}
+
 tl_reached() {
   [[ -n "$TL_DEADLINE" ]] || return 1
+  _tl_user_stop && return 0
   (( TL_HIT == 1 )) && return 0
   (( SECONDS >= TL_DEADLINE ))
 }
 
 _tl_announce() {
+  if (( TL_USER_STOP == 1 )); then
+    printf '[%s] stopped by the user — stopping the AI and ending the %s\n' "$TL_STEP_LABEL" "$TL_END_WORD"
+    return 0
+  fi
   printf '[%s] time limit reached (%s) — stopping the AI and ending the %s\n' "$TL_STEP_LABEL" "$(tl_text)" "$TL_END_WORD"
 }
 
@@ -1874,16 +1936,25 @@ _tl_any_alive() {   # rc 0 when any pid given is still running
 # Stop <root pid> and everything it started: TERM, a short wait, KILL. Never signals this
 # shell, its parent or pid 1. rc 0 = all gone, 1 = something would not die (a plain line says so).
 tl_kill_tree() {
-  local root="$1" pids p all grace ticks i
+  local root="$1" pids p all grace ticks i seen
   _tl_is_count "$root" || return 1
   (( 10#$root > 1 )) || return 1
-  pids=""
-  for p in $(_tl_tree "$root"); do
-    case "$p" in ''|*[!0-9]*) continue ;; esac
-    [[ "$p" == "$$" || "$p" == "$PPID" || "$p" == "1" || "$p" == "0" ]] && continue
-    pids="$pids $p"
+  # Freeze first, list again until nothing new appears, then end it: a child started between
+  # one listing and the signal would lose its parent and go on working unseen (STOP-001).
+  pids=" "
+  for (( i = 0; i < 10; i++ )); do
+    seen="$pids"
+    for p in $(_tl_tree "$root"); do
+      case "$p" in ''|*[!0-9]*) continue ;; esac
+      [[ "$p" == "$$" || "$p" == "$PPID" || "$p" == "1" || "$p" == "0" ]] && continue
+      [[ "$pids" == *" $p "* ]] && continue
+      kill -STOP "$p" 2>/dev/null
+      pids="$pids$p "
+    done
+    [[ "$pids" == "$seen" ]] && break
   done
   for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+  for p in $pids; do kill -CONT "$p" 2>/dev/null; done
   grace="${JOBAPPLY_KILL_GRACE_SECONDS:-5}"
   _tl_is_count "$grace" || grace=5
   ticks=$(( grace * 4 ))
@@ -1929,7 +2000,7 @@ tl_run() {
     if (( TL_HIT == 0 )); then _tl_announce; fi
     TL_HIT=1
     TL_STOPPED=1
-    return 71
+    return "$(tl_rc)"
   fi
   "$@" &
   pid=$!
@@ -1940,7 +2011,7 @@ tl_run() {
   # The braces keep bash's own "Terminated: 15" notice for a stopped step out of the log.
   {
     while kill -0 "$pid" 2>/dev/null; do
-      if tl_reached; then
+      if tl_reached && ! _tl_submit_open; then
         _tl_announce
         TL_HIT=1
         TL_STOPPED=1
@@ -1958,7 +2029,7 @@ tl_run() {
   } 2>/dev/null
   TL_STEP_PID=""
   trap - INT TERM HUP
-  if (( TL_STOPPED == 1 )); then return 71; fi
+  if (( TL_STOPPED == 1 )); then return "$(tl_rc)"; fi
   return $rc
 }
 

@@ -1,6 +1,6 @@
 {
   "version": "0.1.2",
-  "notes": "The daily limit now starts again at midnight. A new run time is only shown as saved once your Mac confirms it.",
-  "engine": "f546d80b56445dc008ce3b0194be420224cc7803",
-  "date": "2026-12-25T14:15:09Z"
+  "notes": "You can now stop a run. \"Submit for me\" sends only the application you checked, and Live asks before it is switched on.",
+  "engine": "a3388a549ed3825bfc01826b8dbedfcaa2c1f025",
+  "date": "2026-12-26T14:26:29Z"
 }

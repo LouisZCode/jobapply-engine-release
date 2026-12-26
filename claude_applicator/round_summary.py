@@ -54,6 +54,7 @@ CODES = {
     "click_failed": "Clicks on the page stopped working, so the round stopped.",
     "cv_not_ready": "Your CV was not ready.",
     "time_limit": "The round reached its time limit and stopped.",
+    "user_stop": "You stopped this run.",
     "crashed": "The round ended unexpectedly.",
     "error": "The round did not finish cleanly.",
 }
@@ -61,7 +62,7 @@ CODES = {
 # rc -> code for the stops the wrapper numbers (69 and 68 are refined from the note below).
 RC_CODES = {65: "ai_unreachable", 66: "refresh_failed", 67: "browser_test_failed",
             68: "browser_tool", 69: "ai_unavailable", 70: "cv_not_ready",
-            71: "time_limit", 72: "signed_out"}
+            71: "time_limit", 72: "signed_out", 74: "user_stop"}
 
 # ANY-USER-001 C2: the closed list of skip codes.
 SKIP_CODES = ("already_applied", "duplicate_posting", "blocklist", "cooldown",
@@ -118,10 +119,11 @@ def code_for(rc, note="", crashed=False, red_flag=False, incomplete=False,
 #   partial       some searches ran, others did not
 #   needs_review  a Submit was clicked and no confirmation was found
 #   failed        it broke before anything was finished
+#   stopped       the user pressed Stop
 #   skipped       another round was running
 #   unknown       the evidence is missing
 OUTCOMES = ("completed", "no_match", "blocked", "partial", "needs_review", "failed",
-            "skipped", "unknown")
+            "stopped", "skipped", "unknown")
 LIMITS = ("daily_cap", "round_limit")
 
 
@@ -130,6 +132,8 @@ def outcome_for(code, rc, acted, started, done, planned, unresolved, limit_hit=F
         return "skipped"
     if unresolved:
         return "needs_review"
+    if code == "user_stop":
+        return "unknown" if unresolved is None else "stopped"
     if not started and not acted:
         if rc == 0 and code in ("ok", "no_match") and not planned:
             return "unknown"                       # no plan and no search in the log
@@ -152,7 +156,7 @@ def status_for(code, rc, applied, prepared):
         return "signed_out"
     if code == "lock_held":
         return "skipped"
-    if code in ("time_limit", "red_flag"):
+    if code in ("time_limit", "red_flag", "user_stop"):
         return "stopped"
     if code == "crashed" or rc != 0:
         return "failed"

@@ -1862,6 +1862,15 @@ code.inline {
 .answers dd { margin: 0 0 8px; }
 .job-description { white-space: pre-wrap; max-height: 320px; overflow-y: auto; }
 .empty-title { font-weight: 600; margin: 0 0 4px; }
+.answer-new { color: var(--warn); }
+.answer-from { color: var(--muted); font-size: 12px; }
+.answer-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.answer-form input[type=text] { flex: 1 1 220px; min-width: 0; width: auto; }
+.check-row { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.live-facts { margin: 12px 0; }
+.live-facts > div { display: flex; gap: 12px; padding: 4px 0; }
+.live-facts dt { flex: 0 0 84px; color: var(--muted); }
+.live-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .undo-banner { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 
 /* ------------------------------------------------------------------ */

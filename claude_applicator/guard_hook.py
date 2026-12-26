@@ -1323,13 +1323,13 @@ def _input_strings(value):
 
 # ANY-USER-001 C4: prepared_actions.py is the app's writer, and JOBAPPLY_APPROVED_JOB is
 # the wrapper's word that the USER approved one job — the worker touches neither.
-_APPROVAL_RE = re.compile(r"prepared_actions|JOBAPPLY_APPROVED_JOB")
+_APPROVAL_RE = re.compile(r"prepared_actions|JOBAPPLY_APPROVED|\.apply\.lock")
 
 
 def deny_approval(text):
     if _APPROVAL_RE.search(text):
         deny("only the user finishes or approves prepared applications "
-             "(prepared_actions.py / JOBAPPLY_APPROVED_JOB are off-limits)")
+             "(prepared_actions.py / JOBAPPLY_APPROVED_* / the run's lock are off-limits)")
 
 
 if hook.get("hook_event_name") == "PostToolUse":

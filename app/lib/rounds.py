@@ -87,6 +87,8 @@ def _result(record, applied, prepared, seen):
         return ("{} not confirmed".format(words.plural(n, "submission")), "warn",
                 ("{}. ".format(acted) if acted else "")
                 + "Check with the company before you apply there again.")
+    if outcome == "stopped":
+        return "You stopped the run", "plain", (acted + ".") if acted else "Nothing was sent."
     if outcome == "blocked" and code == "daily_cap":
         return "No search started. Today's limit is full.", "warn", ""
     if outcome == "blocked" and code in ("ok", "no_match"):
@@ -135,7 +137,7 @@ def _from_record(record):
     result = _result(record, applied, prepared, seen) if status != "signed_out" else None
     if result:
         headline, tone, detail = result
-        run_now = run_now and record.get("outcome") != "needs_review"
+        run_now = run_now and record.get("outcome") not in ("needs_review", "stopped")
     groups, more = _groups(record.get("skipped"))
     ended = _moment(record.get("ended_at")) or _moment(record.get("started_at"))
     shown_when = words.when(ended)

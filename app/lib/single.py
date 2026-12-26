@@ -110,15 +110,20 @@ def start_link(url, confirmed, origin, title="", company=""):
                                        mode=run_mode())
 
 
-def start_approved(job_id, confirmed):
-    """(ok, message) — send one prepared application. Always a real send."""
+def start_approved(job_id, confirmed, version=""):
+    """(ok, message) — send one prepared application. Always a real send, and only the
+    version the user had on the screen (DRAFT-001)."""
     row = ready.get(job_id) if valid_job_id(job_id) else None
     if row is None:
         return False, "That job is not waiting for you any more."
+    if row["block"]:
+        return False, row["block"]
     refusal = _refusal("live", confirmed)
     if refusal:
         return False, refusal
-    return jobs.start_approved_submit_job(job_id, origin="ready", title=row["title"] or "",
+    if not version or version != row["version"]:
+        return False, "This application changed since you opened the page. Check it again, then send it."
+    return jobs.start_approved_submit_job(job_id, version, origin="ready", title=row["title"] or "",
                                           company=row["company"] or "")
 
 
@@ -175,10 +180,17 @@ def describe(result, job):
     raw = str((result or {}).get("reason") or "")
     outcome = (result or {}).get("outcome")
     # A stopped run cannot prove that nothing went out.
-    if (job.get("status") == "stopped" and outcome not in ("applied", "prepared")
+    if (job.get("status") == "stopped" and (result or {}).get("rc") != 74 and outcome not in ("applied", "prepared")
             and "check by hand" not in raw):
         return {"tone": "warn", "text": "You stopped it. If it was already sending, "
                                         "check the job yourself before you try again."}
+    if (result or {}).get("rc") == 74 and outcome not in ("applied", "prepared") \
+            and "check by hand" not in raw:
+        return {"tone": "warn", "text": "You stopped it. Nothing was sent."}
+    if (result or {}).get("code") == "needs_review":
+        return {"tone": "warn", "text": "Nothing was sent. The form asked something you have not "
+                                        "checked yet. Check the marked answers under Ready for "
+                                        "you, then send it again."}
     if result is None:
         return {"tone": "bad", "text": "We do not know what happened. Check the job "
                                        "yourself before you try again."}

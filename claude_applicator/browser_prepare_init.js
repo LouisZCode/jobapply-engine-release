@@ -58,8 +58,16 @@ function install(marker) {
       && (SENDS.some((re) => re.test(t)) || (APPLY.test(t) && isForm(el))));
   };
   const CONTROL = 'button, input[type=submit], input[type=button], input[type=image], a, [role=button]';
+  // A button we do not know that really sends an application form: stop there too, a person
+  // looks at it. Only on the submit event itself, so "Yes"/"No" and date buttons stay free.
+  const STEP = /\b(next|continue|proceed|save|review|back|previous|cancel|close|upload|attach|parse|autofill|choose|select|add|remove|delete|edit|update|search|filter|sign in|log ?in|verify|start|weiter|fortfahren|zurück|speichern|hinzufügen|hochladen|anmelden|siguiente|continuar|guardar|suivant|continuer|enregistrer|avanti|continua|salva|volgende|doorgaan|opslaan)\b/;
+  const isUnknownSend = (el) => isForm(el) && !el.closest('[role=search]')
+    && !labels(el).some((t) => STEP.test(t) || NOT_FINAL.test(t));
   const finalControl = (event) => {
-    if (event.type === 'submit') return event.submitter && isFinal(event.submitter) ? event.submitter : null;
+    if (event.type === 'submit') {
+      const by = event.submitter;
+      return by && (isFinal(by) || isUnknownSend(by)) ? by : null;
+    }
     for (const node of event.composedPath()) {
       if (node instanceof Element && node.matches(CONTROL)) return isFinal(node) ? node : null;
     }

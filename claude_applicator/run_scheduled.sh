@@ -112,9 +112,17 @@ notify() {
 tl_init ROUND_MAX_MINUTES 180 "${JOBAPPLY_ROUND_MAX_SECONDS:-}" round
 TIME_LIMIT_NOTE=""
 time_limit_mail_health() {   # a killed mail step never wrote its own end line
+  if (( TL_USER_STOP )); then
+    JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" sweep 74 "stopped by the user" || true
+    return 0
+  fi
   JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" sweep 71 "stopped by the round time limit" || true
 }
 time_limit_exit_early() {    # the limit stopped a step before any application work: end the round here
+  if (( TL_USER_STOP )); then   # STOP-001: the user's own stop is no failure to notify about
+    JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply 74 "stopped by the user — 0 applications sent" || true
+    exit 74
+  fi
   TIME_LIMIT_NOTE="stopped after $(tl_words) — 0 applications sent"
   JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply 71 "$TIME_LIMIT_NOTE" || true
   notify "apply run stopped: the time limit ($(tl_words)) was reached"
@@ -294,6 +302,7 @@ if ! acquire_lock "$LOCKDIR"; then
   round_summary_step 0 "$TS" --log "$LOG" --code lock_held
   exit 0
 fi
+tl_stop_init "$LOCKDIR" "$TS"   # STOP-001: from here "Stop this run" reaches this round only
 # MONITOR-001 (2026-12-16): one `round_finished` event to the owner's PostHog when the round
 # ends, whatever the exit path (it reads the verdict health_update.py just wrote). Best effort:
 # bounded by telemetry.py's own 8 s timeout, its output only lands in this round's log, and
@@ -381,7 +390,7 @@ while [[ "$PROBE_RC" -ne 0 ]]; do
   fi
   WAIT_N="$(provider_retry_wait "$(( PROBE_RETRIES + 1 ))")"
   echo "[0a] the AI provider did not answer (${PROBE_REASON:-$PROBE_KIND}) — waiting $WAIT_N s, retry $(( PROBE_RETRIES + 1 ))/3"
-  sleep "$WAIT_N"
+  tl_sleep "$WAIT_N"
   PROBE_RETRIES=$(( PROBE_RETRIES + 1 ))
   run_probe
 done
@@ -758,7 +767,7 @@ if [[ "$STATE" == LOGGED_IN* ]]; then
     while :; do
       TL_STEP_LABEL=3
       if tl_gate; then   # CAP-001 (b): the round time limit — launch nothing more
-        RC=71
+        RC="$(tl_rc)"
         ROUND_BROKEN=1
         break
       fi
@@ -826,7 +835,7 @@ if [[ "$STATE" == LOGGED_IN* ]]; then
       # stopped the AI and everything it started). Its trace summary above still counts;
       # the round ends here — no continuation, no further query — and STEP 3c/3b still run.
       if (( TL_STOPPED )); then
-        RC=71
+        RC="$(tl_rc)"
         ROUND_BROKEN=1
         break
       fi
@@ -900,7 +909,7 @@ if [[ "$STATE" == LOGGED_IN* ]]; then
         fi
         WAIT_N="$(provider_retry_wait "$(( PROVIDER_RETRIES + 1 ))")"
         echo "[3] the AI provider did not answer (${PREASON:-$PKIND}) — waiting $WAIT_N s, retry $(( PROVIDER_RETRIES + 1 ))/3"
-        sleep "$WAIT_N"
+        tl_sleep "$WAIT_N"
         PROVIDER_RETRIES=$(( PROVIDER_RETRIES + 1 ))
         PROVIDER_RELUNCH=1
         continue   # relaunch the SAME attempt (ATTEMPT unchanged) as a CONTINUATION
@@ -1032,7 +1041,11 @@ elif [[ "$MAIL_READY" -ne 1 ]]; then
 elif tl_reached; then
   # CAP-001 (b): the round's time limit is already used up — no mail agent (an AI call)
   TL_HIT=1
-  echo "[4] post-run mail agent SKIPPED (the round time limit of $(tl_text) is already reached)"
+  if (( TL_USER_STOP )); then
+    echo "[4] post-run mail agent SKIPPED (stopped by the user)"
+  else
+    echo "[4] post-run mail agent SKIPPED (the round time limit of $(tl_text) is already reached)"
+  fi
 else
   echo "[4] post-run mail agent"
   TL_STEP_LABEL=4
@@ -1072,7 +1085,7 @@ fi
 # CAP-001 (b): a round the time limit stopped (or cut short) ends rc 71 whatever else was
 # flagged; its health note says so in plain words, with the applications this round made.
 if (( TL_HIT )); then
-  RC=71
+  RC="$(tl_rc)"
   TL_COUNT=0
   TL_WORD="sent"
   [[ "${MODE:-}" == "prepare" ]] && TL_WORD="prepared"
@@ -1083,15 +1096,16 @@ if (( TL_HIT )); then
   TL_NOUN="applications"
   (( TL_COUNT == 1 )) && TL_NOUN="application"
   TIME_LIMIT_NOTE="stopped after $(tl_words) — $TL_COUNT $TL_NOUN $TL_WORD"
+  (( TL_USER_STOP )) && TIME_LIMIT_NOTE="stopped by the user — $TL_COUNT $TL_NOUN $TL_WORD"
   BROWSER_STOP_NOTE="$TIME_LIMIT_NOTE"   # the first-priority "stop verdict" slot of the health line below
 fi
 JOBHEALTH_STATUS_PATH="$DATA_ROOT/output/health_status.json" python3 "$DIR/health_update.py" apply "$RC" "${BROWSER_STOP_NOTE:-${PROVIDER_STOP_NOTE:-${RECONCILE_NOTE:-$ONELINE}}}" || true
 if [[ "$RC" -eq 72 ]]; then
   notify "JobApply could not start: sign in to LinkedIn"
-elif [[ "$RC" -ne 0 ]]; then
+elif [[ "$RC" -ne 0 && "$RC" -ne 74 ]]; then
   notify "apply run finished with rc=$RC"
 fi
 # ANY-USER-001: a signed-out or browserless round also ends the process with its code (the time limit wins: RC=71).
 if (( RC == 72 || RC == 67 )); then exit "$RC"; fi
 # CAP-001 (b): the one stop code the process itself returns (the lock is released by the EXIT trap).
-if (( TL_HIT )); then exit 71; fi
+if (( TL_HIT )); then exit "$RC"; fi

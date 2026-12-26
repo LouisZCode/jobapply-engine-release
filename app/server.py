@@ -787,6 +787,7 @@ def home_context():
     # running) at render time; the lines themselves are fetched by the page's poller
     # from GET /runs/live, so this read never carries the feed into the HTML.
     ctx["live"] = live.read()
+    ctx["run_control"] = live.control()
     ctx["round_busy"] = live.round_busy() or ctx["job_status"]["running"]
     st = state.load_state()
     ctx["daily"] = daily.summary(st, effective_run_time(st["schedule_run_time"]),
@@ -1123,6 +1124,18 @@ async def run_test(request: Request):
         "message": err or "Test run started. It finds one job and prepares one application "
                    "for review — nothing is submitted.",
     })
+    return redirect("home")
+
+
+@app.post("/run/stop")
+async def run_stop(request: Request):
+    """STOP-001 "Stop this run": the run that works now, also a scheduled one. The form names
+    the run it was shown for, so an old page never stops a later run."""
+    run = (await request.form()).get("run")
+    ok = isinstance(run, str) and live.request_stop(run)
+    activity.log_event("action", name="run_stop", ok=ok, reason=None if ok else "not running")
+    flash("home", stop_banner={"ok": ok, "message": jobs.STOPPING if ok
+                               else "That run had already ended."})
     return redirect("home")
 
 
@@ -4246,6 +4259,9 @@ def schedule_context():
     ctx["wake_mismatch"] = actions.wake_mismatch(ctx["wake"], run_time)
     ctx["truths"] = _readiness_three(status)
     ctx["can_activate"] = all(t["done"] for t in ctx["truths"])
+    ctx["activate_live"] = (daily.live_approval(run_time, ctx["max_applies"], True)
+                            if not ctx["schedule_installed"] and actions.run_config_mode() == "live"
+                            else None)
     ctx["missing_hints"] = list(dict.fromkeys(
         t["hint"] for t in ctx["truths"] if not t["done"]
     ))
@@ -4383,10 +4399,20 @@ async def schedule_settings(request: Request):
                                 running_job["name"] in ("daily_run", "test_run")):
             errors.append("Wait until this run finishes to change the mode or application limit.")
 
+    # LIVE-CONFIRM: turning on Live saves nothing until the user has confirmed exactly these
+    # settings in the dialog; a request without the token, or with an old one, is refused.
+    confirm = None
+    if not errors and mode == "live" and actions.run_config_mode() != "live":
+        approval = daily.live_approval(hh_mm, max_applies, _status["schedule_installed"])
+        if not daily.live_approved(form.get("live_token"), approval):
+            confirm = approval
+            if form.get("live_token"):
+                errors.append("Something changed. Look at the settings again.")
+
     # SCHED-001: "Saved" means installed and checked. The time goes first (it can fail and is
     # put back); only then the settings file, read back from disk; only then the page's copy.
     reinstalled = unproven = False
-    if not errors:
+    if not errors and not confirm:
         previous_time = str(st.get("schedule_run_time", "05:01"))
         # Reinstall when the EFFECTIVE time changes: this also catches a stored
         # off-grid time (05:01) converging onto the grid (05:00) — launchd fires at
@@ -4407,7 +4433,7 @@ async def schedule_settings(request: Request):
             if not res["ok"]:
                 activity.log_event("action", name="schedule_install", ok=False, run_time=hh_mm,
                                    restored=res["restored"], reason=_log_reason(res["details"]))
-    if not errors:
+    if not errors and not confirm:
         try:
             actions.update_run_config(mode, max_applies)
             written = actions.run_config_has({"MODE": mode, "MAX_APPLIES_PER_RUN": max_applies})
@@ -4418,7 +4444,7 @@ async def schedule_settings(request: Request):
                                schedule_mode=mode)
         else:
             errors.append("The settings could not be saved. Try again.")
-    activity.log_event("action", name="schedule_settings", ok=not errors,
+    activity.log_event("action", name="schedule_settings", ok=not errors and not confirm,
                        run_time=hh_mm, max_applies=max_applies, mode=mode, reinstalled=reinstalled,
                        reason=_log_reason("; ".join(errors)) if errors else None)
 
@@ -4428,12 +4454,17 @@ async def schedule_settings(request: Request):
         now = state.load_state()
         hour, minute = effective_run_time(now.get("schedule_run_time", "05:01")).split(":")
         return JSONResponse({
-            "ok": not errors, "errors": errors, "reinstalled": reinstalled, "reload": unproven,
+            "ok": not errors and not confirm, "errors": errors, "reinstalled": reinstalled, "reload": unproven,
+            "confirm": confirm,
             "wake": reinstalled and actions.wake_mismatch(actions.keep_awake_status(), hh_mm),
             "effective": {"run_hour": hour, "run_minute": minute,
                           "max_applies": str(now.get("schedule_max_applies", 3)),
                           "mode": now.get("schedule_mode", "prepare")}})
-    flash("schedule", settings_saved=not errors, settings_errors=errors or None)
+    if confirm:
+        confirm = dict(confirm, fields={"run_hour": hh_mm[:2], "run_minute": hh_mm[3:],
+                                        "max_applies": max_applies, "mode": "live"})
+    flash("schedule", settings_saved=not errors and not confirm, settings_errors=errors or None,
+          live_confirm=confirm)
     return redirect("schedule_page")
 
 
@@ -4455,6 +4486,14 @@ async def schedule_activate(request: Request):
         return redirect("schedule_page")
     run_time = effective_run_time(st.get("schedule_run_time", "05:01"))
     repair = bool(status["schedule_installed"])
+    if not repair and actions.run_config_mode() == "live":
+        # LIVE-CONFIRM: from now on this sends every day, so ask here as well.
+        approval = daily.live_approval(run_time, st.get("schedule_max_applies", 3), True)
+        if not daily.live_approved((await request.form()).get("live_token"), approval):
+            activity.log_event("action", name="schedule_activate", ok=False, reason="live not confirmed")
+            flash("schedule", activate_result={
+                "ok": False, "message": "Not turned on. Look at the Live settings and confirm them."})
+            return redirect("schedule_page")
     res = actions.apply_schedule(run_time)
     ok = res["ok"]
     state.update_state(schedule_installed=ok, schedule_loaded_jobapply=ok)
@@ -5181,6 +5220,7 @@ def _home_job_blocks(ctx):
                                   effective_run_time(st["schedule_run_time"]),
                                   live.round_busy())
     ctx["ready_jobs"] = prepared_jobs.jobs()
+    ctx["unconfirmed"] = prepared_jobs.unconfirmed()
     ctx["almost_count"] = len(_almost_jobs())
     ctx["apply_mode"] = single.run_mode()
     ctx["apply_blocked"] = single.busy_reason()
@@ -5205,6 +5245,7 @@ def _jobs_context(origin):
 async def ready_page(request: Request):
     ctx = _jobs_context("ready")
     ctx["jobs"] = prepared_jobs.jobs()
+    ctx["unconfirmed"] = prepared_jobs.unconfirmed()
     return render(request, "ready.html", ctx)
 
 
@@ -5258,21 +5299,23 @@ async def almost_hide(request: Request):
 @app.post("/dashboard/ready/submit")
 async def ready_submit(request: Request):
     form = await request.form()
-    ok, error = single.start_approved(form.get("job_id"), form.get("confirm_live"))
+    ok, error = single.start_approved(form.get("job_id"), form.get("confirm_live"), form.get("version"))
     return _started("ready", ok, error, "submit_for_me")
 
 
-async def _ready_change(request, action, done_text):
+async def _ready_change(request, action, done_text, *more):
     """sent / discard / restore: the engine's script writes, this only asks it."""
     form = await request.form()
     job_id = form.get("job_id")
     ok, error = False, "That job is not waiting for you any more."
     if single.valid_job_id(job_id):
         job = jobs.current_job() or {}
-        if jobs.is_running() and job.get("job_id") == job_id:
+        if action in ("confirm", "not-sent") and live.round_busy():
+            error = "A run is working right now. Wait for it to finish."
+        elif jobs.is_running() and job.get("job_id") == job_id:
             error = "This application is being sent right now. Wait for it to finish."
         else:
-            ok = await run_in_threadpool(prepared_jobs.act, action, job_id)
+            ok = await run_in_threadpool(prepared_jobs.act, action, job_id, *more)
     activity.log_event("action", name="prepared_" + action, ok=ok)
     if not ok:
         flash("ready", error=error)
@@ -5296,6 +5339,40 @@ async def ready_discard(request: Request):
 @app.post("/dashboard/ready/restore")
 async def ready_restore(request: Request):
     return await _ready_change(request, "restore", "Brought back.")
+
+
+@app.post("/dashboard/ready/answer")
+async def ready_answer(request: Request):
+    form = await request.form()
+    question, answer, number = form.get("question"), form.get("answer"), form.get("number")
+    if not isinstance(question, str) or not isinstance(answer, str) or not answer.strip():
+        flash("ready", error="Write an answer first.")
+        return redirect("ready")
+    return await _ready_change(request, "answer", "Saved. Check the application, then send it.",
+                               "--question=" + question, "--answer=" + answer,
+                               "--number={}".format(number if str(number).isdecimal() else -1))
+
+
+@app.get("/dashboard/ready/letter")
+async def ready_letter(request: Request):
+    """A letter one prepared application names; nothing else in that folder is served."""
+    job_id, name = request.query_params.get("job_id"), request.query_params.get("name")
+    path = prepared_jobs.letter(job_id, name) if single.valid_job_id(job_id) and name else ""
+    if not path:
+        return PlainTextResponse("That letter is not part of this application.", status_code=404)
+    return FileResponse(path, media_type={".pdf": "application/pdf", ".txt": "text/plain"}.get(
+        os.path.splitext(path)[1].lower(), "application/octet-stream"))
+
+
+@app.post("/dashboard/ready/confirm")
+async def ready_confirm(request: Request):
+    return await _ready_change(request, "confirm", "Marked as sent. You find it under Applications.")
+
+
+@app.post("/dashboard/ready/not-sent")
+async def ready_not_sent(request: Request):
+    return await _ready_change(request, "not-sent", "It is back under Ready for you. Nothing is sent "
+                                                    "until you press Submit for me.")
 
 
 # ------------------------------------------------------------------------------
